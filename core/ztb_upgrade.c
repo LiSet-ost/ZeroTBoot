@@ -52,29 +52,23 @@ ztb_err_t ztb_image_header_check(uint32_t fw_base, uint32_t fw_len,
 
 /* ============ 基座 Flash 对齐引擎 ============ */
 
-static ztb_err_t geo_get(const ztb_flash_geometry_t **geo)
+/* 无静态变量：纯栈上查询与校验 Flash 几何，支持 App 跨区安全调用 */
+static ztb_err_t geo_get(ztb_flash_geometry_t *g)
 {
-    static ztb_flash_geometry_t g;
-    static bool done = false;
-
-    if (!done) {
-        ztb_err_t err = ztb_plat_flash_geometry(&g);
-        if (err) return err;
-        if (g.erase_min == 0 || !is_pow2(g.write_align) ||
-            g.erase_max < g.erase_min || (g.erase_max % g.erase_min) != 0 ||
-            g.write_align > ZTB_MAX_ALIGN || g.write_align > g.erase_min)
-            return ZTB_ERR_PARAM;
-        if (g.write_limit != 0 && (g.write_limit % g.write_align) != 0)
-            return ZTB_ERR_PARAM;
-        if (!is_pow2(g.read_align) || g.read_align > ZTB_MAX_ALIGN)
-            return ZTB_ERR_PARAM;
-        if (g.read_limit != 0 && (g.read_limit % g.read_align) != 0)
-            return ZTB_ERR_PARAM;
-        if (g.flash_size == 0)
-            return ZTB_ERR_PARAM;
-        done = true;
-    }
-    *geo = &g;
+    ztb_err_t err = ztb_plat_flash_geometry(g);
+    if (err) return err;
+    if (g->erase_min == 0 || !is_pow2(g->write_align) ||
+        g->erase_max < g->erase_min || (g->erase_max % g->erase_min) != 0 ||
+        g->write_align > ZTB_MAX_ALIGN || g->write_align > g->erase_min)
+        return ZTB_ERR_PARAM;
+    if (g->write_limit != 0 && (g->write_limit % g->write_align) != 0)
+        return ZTB_ERR_PARAM;
+    if (!is_pow2(g->read_align) || g->read_align > ZTB_MAX_ALIGN)
+        return ZTB_ERR_PARAM;
+    if (g->read_limit != 0 && (g->read_limit % g->read_align) != 0)
+        return ZTB_ERR_PARAM;
+    if (g->flash_size == 0)
+        return ZTB_ERR_PARAM;
     return ZTB_OK;
 }
 
@@ -101,13 +95,13 @@ static ztb_err_t layout_check(const ztb_flash_geometry_t *geo)
 
 ztb_err_t ztb_flash_write_aligned(uint32_t addr, const uint8_t *data, uint32_t len)
 {
-    const ztb_flash_geometry_t *geo;
+    ztb_flash_geometry_t geo;
     ztb_err_t err = geo_get(&geo);
     if (err) return err;
-    const uint32_t w = geo->write_align;
-    const uint32_t wlimit = geo->write_limit;
-    const uint32_t fbase = geo->flash_base;
-    const uint32_t fend  = geo->flash_base + geo->flash_size;
+    const uint32_t w = geo.write_align;
+    const uint32_t wlimit = geo.write_limit;
+    const uint32_t fbase = geo.flash_base;
+    const uint32_t fend  = geo.flash_base + geo.flash_size;
     uint8_t tmp[ZTB_MAX_ALIGN];
 
     if (addr < fbase || addr > fend || len > fend - addr)
@@ -170,13 +164,13 @@ ztb_err_t ztb_flash_write_aligned(uint32_t addr, const uint8_t *data, uint32_t l
 
 ztb_err_t ztb_flash_read_aligned(uint32_t addr, uint8_t *buf, uint32_t len)
 {
-    const ztb_flash_geometry_t *geo;
+    ztb_flash_geometry_t geo;
     ztb_err_t err = geo_get(&geo);
     if (err) return err;
-    const uint32_t r = geo->read_align;
-    const uint32_t rlimit = geo->read_limit;
-    const uint32_t fbase = geo->flash_base;
-    const uint32_t fend  = geo->flash_base + geo->flash_size;
+    const uint32_t r = geo.read_align;
+    const uint32_t rlimit = geo.read_limit;
+    const uint32_t fbase = geo.flash_base;
+    const uint32_t fend  = geo.flash_base + geo.flash_size;
     uint8_t tmp[ZTB_MAX_ALIGN];
 
     /* 先统一做物理边界校验，避免快路径绕过越界保护 */
@@ -233,17 +227,17 @@ ztb_err_t ztb_flash_read_aligned(uint32_t addr, uint8_t *buf, uint32_t len)
 
 ztb_err_t ztb_flash_erase_range(uint32_t addr, uint32_t len)
 {
-    const ztb_flash_geometry_t *geo;
+    ztb_flash_geometry_t geo;
     ztb_err_t err = geo_get(&geo);
     if (err) return err;
-    if ((addr % geo->erase_min) || (len % geo->erase_min))
+    if ((addr % geo.erase_min) || (len % geo.erase_min))
         return ZTB_ERR_PARAM;
 
     while (len > 0) {
-        uint32_t sz = geo->erase_min;
-        if (geo->erase_max > geo->erase_min &&
-            (addr % geo->erase_max) == 0 && len >= geo->erase_max)
-            sz = geo->erase_max;
+        uint32_t sz = geo.erase_min;
+        if (geo.erase_max > geo.erase_min &&
+            (addr % geo.erase_max) == 0 && len >= geo.erase_max)
+            sz = geo.erase_max;
         err = ztb_plat_flash_erase_block(addr, sz);
         if (err) return err;
         addr += sz; len -= sz;
@@ -393,14 +387,14 @@ static int begin_prepare(ztb_upgrade_ctx_t *ctx, uint32_t fw_len, ztb_err_t *err
 ztb_err_t ztb_upgrade_begin(ztb_upgrade_ctx_t *ctx, uint32_t fw_len)
 {
     ztb_err_t err;
-    const ztb_flash_geometry_t *geo;
+    ztb_flash_geometry_t geo;
 
     if (ctx == NULL || fw_len < ZTB_IMAGE_HEADER_SIZE || fw_len > ZTB_FW_AREA_SIZE)
         return ZTB_ERR_PARAM;
 
     err = geo_get(&geo);
     if (err) return err;
-    err = layout_check(geo);
+    err = layout_check(&geo);
     if (err) return err;
 
     if (begin_prepare(ctx, fw_len, &err) < 0)
@@ -460,8 +454,9 @@ static int pick_target(const ztb_slot_status_t *st)
     int best = -1;
     uint32_t avail_cnt = 0;
     uint32_t valid_cnt = 0;
+    const uint32_t start = ZTB_GOLDEN_SLOT0 ? 1U : 0U;
 
-    for (uint32_t i = 0; i < ZTB_SLOT_COUNT; i++) {
+    for (uint32_t i = start; i < ZTB_SLOT_COUNT; i++) {
         if (st[i].valid) valid_cnt++;
         if (ec_exhausted(ztb_slot_layouts[i].ec_base)) continue;
         avail_cnt++;
@@ -475,7 +470,7 @@ static int pick_target(const ztb_slot_status_t *st)
         }
     }
 
-    /* 存在有效运行槽时，若未废弃可用槽仅剩 1 个则拒绝升级（防覆写唯一运行槽） */
+    /* 存在有效可写运行槽时，若未废弃可用槽仅剩 1 个则拒绝升级（防覆写唯一运行槽） */
     if (valid_cnt > 0 && avail_cnt <= 1U)
         return -1;
     return best;

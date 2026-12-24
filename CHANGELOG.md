@@ -3,6 +3,13 @@
 All notable changes to **ZeroTBoot** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [v1.1.0] - 2026-12-24
+
+### Added
+- **Direct-XIP mode (`ZTB_BOOT_MODE_XIP=1`)**: in-place Flash verification & execution with weak `ztb_plat_xip_base()`, supporting small-SRAM MCUs without RAM copy.
+- **Read-only golden recovery slot (`ZTB_GOLDEN_SLOT0=1`)**: locks Slot 0 against upgrade overwrite and invalidation (requires `ZTB_SLOT_COUNT >= 3`).
+- **Stateless `geo_get()`**: removed static cache variables in `core/ztb_upgrade.c` (zero `.bss` dependency for safe cross-boundary App invocation).
+
 ## [v1.0.0] - 2026-12-24
 
 ### Added

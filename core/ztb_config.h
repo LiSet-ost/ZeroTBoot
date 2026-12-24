@@ -60,6 +60,23 @@
 #error "ZeroTBoot requires ZTB_SLOT_COUNT >= 2"
 #endif
 
+/* 只读出厂黄金槽保护（适合航天/深海/无人值守设备）：
+ *   =0（默认）所有槽位均参与反向滚动升级
+ *   =1 锁定 Slot 0 为只读出厂救援槽，升级选槽永不覆盖、运行期永不无效化 Slot 0 */
+#ifndef ZTB_GOLDEN_SLOT0
+#define ZTB_GOLDEN_SLOT0        (0U)
+#endif
+#if ZTB_GOLDEN_SLOT0 && (ZTB_SLOT_COUNT < 3U)
+#error "ZTB_GOLDEN_SLOT0=1 requires ZTB_SLOT_COUNT >= 3"
+#endif
+
+/* 启动执行模式：
+ *   =0（默认）RAM 加载模式：边搬运至 RAM 边校验，适合外置 NOR 或大 RAM MCU
+ *   =1 原地执行模式（Direct-XIP）：不搬移至 RAM，片内 Flash 原地流式校验后跳转 */
+#ifndef ZTB_BOOT_MODE_XIP
+#define ZTB_BOOT_MODE_XIP       (0U)
+#endif
+
 /* 每槽三个区的基址均在平台文件中通过 ztb_slot_layouts[] 显式配置，三区物理位置
  * 可独立排布、无需连续，逻辑层一律通过 ztb_slot_layouts[i].xxx_base 访问。
  * 固件的 RAM 加载地址存于标识区（ZTB_ID_LOAD_OFFSET），由基座在升级 finish 时从
@@ -132,7 +149,7 @@ typedef struct {
 } ztb_boot_shared_t;
 
 #define ZTB_BOOT_VERSION_MAJOR (1U)
-#define ZTB_BOOT_VERSION_MINOR (0U)
+#define ZTB_BOOT_VERSION_MINOR (1U)
 #define ZTB_BOOT_VERSION       ((ZTB_BOOT_VERSION_MAJOR << 16) | ZTB_BOOT_VERSION_MINOR)
 
 /* ================= 决策结果编码 =================
@@ -192,6 +209,7 @@ ztb_err_t ztb_plat_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
 
 /* RAM 布局与加载跳转 */
 void      ztb_plat_ram_layout(uint32_t *base, uint32_t *size);
+uint32_t  ztb_plat_xip_base(void);                                                /* 弱默认返回 0：Direct-XIP 片内映射基址 */
 ztb_err_t ztb_plat_ram_write(uint32_t addr, const uint8_t *data, uint32_t len);   /* 弱默认 */
 ztb_err_t ztb_plat_ram_read(uint32_t addr, uint8_t *buf, uint32_t len);           /* 弱默认 */
 ztb_boot_shared_t *ztb_plat_boot_shared(void);                                    /* 弱默认返回 NULL */

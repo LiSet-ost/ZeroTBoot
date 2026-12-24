@@ -46,6 +46,11 @@ ZTB_WEAK void ztb_log(const char *fmt, ...)
     va_end(args);
 }
 
+ZTB_WEAK uint32_t ztb_plat_xip_base(void)
+{
+    return 0U;
+}
+
 ZTB_WEAK ztb_boot_shared_t *ztb_plat_boot_shared(void)
 {
     return NULL;

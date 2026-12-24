@@ -13,15 +13,28 @@ static uint32_t rd32_le(const uint8_t *p)
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
-/* load_addr 合法性：固件本体（fw_len - 镜像头）必须落在平台可加载 RAM 范围内 */
-static bool load_addr_valid(uint32_t load_addr, uint32_t body_len)
+/* load_addr 合法性检查：
+ *   RAM 模式：固件本体必须落在平台可加载 RAM 范围内；
+ *   XIP 模式：若平台声明了非 0 的 xip_base，则 load_addr 须匹配槽位原地入口（或为 0 表示 PIC） */
+static bool load_addr_valid(uint32_t fw_base, uint32_t hdr_len, uint32_t load_addr, uint32_t body_len)
 {
+#if ZTB_BOOT_MODE_XIP
+    uint32_t xip_base = ztb_plat_xip_base();
+    (void)body_len;
+    if (xip_base != 0U && load_addr != 0U) {
+        return (load_addr == (xip_base + fw_base + hdr_len));
+    }
+    return true;
+#else
     uint32_t base, size;
+    (void)fw_base;
+    (void)hdr_len;
     ztb_plat_ram_layout(&base, &size);
     if (load_addr < base) return false;
     if (load_addr - base > size) return false;
     if (body_len > size - (load_addr - base)) return false;
     return true;
+#endif
 }
 
 /* 单槽校验：
@@ -92,7 +105,7 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
     }
 
     /* load_addr 合法性检查 */
-    if (!load_addr_valid(rd32_le(&id[ZTB_ID_LOAD_OFFSET]), fw_len - hdr_len)) {
+    if (!load_addr_valid(fw_base, hdr_len, rd32_le(&id[ZTB_ID_LOAD_OFFSET]), fw_len - hdr_len)) {
         info->valid = false;
         return ZTB_OK;
     }
@@ -110,10 +123,10 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
 {
     const ztb_slot_layout_t *lt = &ztb_slot_layouts[slot_idx];
     uint8_t id[ZTB_ID_TOTAL_LEN], buf[256];
-#if ZTB_BOOT_VERIFY_RAM_COPY
+#if !ZTB_BOOT_MODE_XIP && ZTB_BOOT_VERIFY_RAM_COPY
     uint8_t rb[256];
 #endif
-    uint32_t body_len, src, dst, remaining, n, stored, crc;
+    uint32_t body_len, src, dst, exec_addr, remaining, n, stored, crc;
     ztb_err_t err;
 
     if (info->hdr_len < ZTB_IMAGE_HEADER_SIZE || info->hdr_len > info->fw_len)
@@ -125,7 +138,7 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
     src      = lt->fw_base + info->hdr_len;
     dst      = info->load_addr;
 
-    if (!load_addr_valid(info->load_addr, body_len))
+    if (!load_addr_valid(lt->fw_base, info->hdr_len, info->load_addr, body_len))
         return ZTB_ERR_PARAM;
 
     /* 0) 读取标识区取 fw_crc32 基准 */
@@ -133,7 +146,7 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
     if (err) return err;
     stored = rd32_le(&id[ZTB_ID_FWCRC_OFFSET]);
 
-    /* 1) 分块拷贝 + 边搬边算 fw_crc（含头部 32B） */
+    /* 1) 分块校验（RAM 模式边搬边算；XIP 模式原地流式计算，不写 RAM） */
     crc = ztb_crc32_init();
     err = ztb_flash_read_aligned(lt->fw_base, buf, info->hdr_len);
     if (err) return err;
@@ -145,10 +158,14 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
         err = ztb_flash_read_aligned(src, buf, n);
         if (err) return err;
         crc = ztb_crc32_update(crc, buf, n);
+#if !ZTB_BOOT_MODE_XIP
         err = ztb_plat_ram_write(dst, buf, n);
         if (err) return err;
-        src += n;
         dst += n;
+#else
+        (void)dst;
+#endif
+        src += n;
         remaining -= n;
         ztb_plat_wdt_kick();
     }
@@ -157,7 +174,7 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
         return ZTB_ERR_CRC;
     }
 
-#if ZTB_BOOT_VERIFY_RAM_COPY
+#if !ZTB_BOOT_MODE_XIP && ZTB_BOOT_VERIFY_RAM_COPY
     /* 2)（可选）RAM 二次逐字节回读比对 */
     src = lt->fw_base + info->hdr_len;
     dst = info->load_addr;
@@ -179,8 +196,16 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
     }
 #endif
 
+#if ZTB_BOOT_MODE_XIP
+    exec_addr = (info->load_addr != 0U) ? info->load_addr
+                                        : (ztb_plat_xip_base() + lt->fw_base + info->hdr_len);
+    ztb_log("[ztb] XIP slot %u -> 0x%08X (%u bytes)\n",
+            (unsigned)slot_idx, (unsigned)exec_addr, (unsigned)body_len);
+#else
+    exec_addr = info->load_addr;
     ztb_log("[ztb] load slot %u -> RAM 0x%08X (%u bytes)\n",
-            (unsigned)slot_idx, (unsigned)info->load_addr, (unsigned)body_len);
+            (unsigned)slot_idx, (unsigned)exec_addr, (unsigned)body_len);
+#endif
 
     /* 3) 写入启动共享区（RAM 保留，温复位保持）：
      *    固件启动完成并健康确认后应立即将 attempt_cnt 清零（或清 magic）。 */
@@ -202,7 +227,7 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
 
     /* 4) 跳转前开启看门狗（覆盖应用初始化看门狗之前的早期崩溃盲区），再交平台跳转 */
     ztb_plat_wdt_start();
-    ztb_plat_jump_to(info->load_addr, info);
+    ztb_plat_jump_to(exec_addr, info);
     return ZTB_OK;
 }
 
@@ -230,6 +255,10 @@ ztb_err_t ztb_slot_invalidate(uint32_t slot)
     ztb_err_t err;
     if (slot >= ZTB_SLOT_COUNT)
         return ZTB_ERR_PARAM;
+#if ZTB_GOLDEN_SLOT0
+    if (slot == 0U)
+        return ZTB_ERR_PARAM; /* 黄金出厂槽受只读保护，禁止无效化 */
+#endif
 
 #if ZTB_INVALIDATE_BY_ERASE
     err = ztb_flash_erase_range(ztb_slot_layouts[slot].id_base, ZTB_ID_AREA_SIZE);

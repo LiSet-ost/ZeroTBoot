@@ -272,6 +272,8 @@ if (sh && sh->magic == ZTB_BOOT_SHARED_MAGIC) {
 | `ZTB_EC_AREA_SIZE` | `4KB` | 擦除计数区大小（`ZTB_ENABLE_EC=1` 时有效） |
 | `ZTB_EC_RESERVE_THRESHOLD` | `5` | EC 剩余可写 bit 废弃阈值（`ZTB_ENABLE_EC=1` 时有效） |
 | `ZTB_INVALIDATE_BY_ERASE` | `0` | 置 `1` 时用擦除标识区替代写 `magic=0`（适配带 ECC 片内 Flash） |
+| `ZTB_BOOT_MODE_XIP` | `0` | 置 `1` 启用片内 Flash 原地执行（Direct-XIP，免 RAM 拷贝，配合 `ztb_plat_xip_base()`） |
+| `ZTB_GOLDEN_SLOT0` | `0` | 置 `1` 锁定 Slot 0 为只读出厂黄金槽（要求 `ZTB_SLOT_COUNT >= 3`，永不覆写与无效化） |
 
 ---
 
@@ -303,8 +305,8 @@ ZeroTBoot 配套了从零硬件到真机物理断电的三层验证手段，均�
 
 ### 当前版本（v1.1）适用边界
 
-- **完整性而非密码学防篡改**：默认采用 IEEE 802.3 CRC32 防 Flash 损坏与断电截断；如需防恶意刷机，需配合后续摘要/非对称验签扩展。
-- **RAM 加载执行模式**：当前启动流将固件本体从 Flash 搬移到 RAM 后跳转，适用于 RAM 充裕或外置 SPI NOR 启动的 MCU；片内大固件原地执行（Direct-XIP）将在 v1.x 提供编译开关。
+- **完整性而非密码学防篡改**：默认采用 IEEE 802.3 CRC32 防 Flash 损坏与断电截断；如需防恶意刷机，需配合 v1.2 可插拔摘要/非对称验签扩展。
+- **双执行模式就绪**：支持默认的 RAM 搬移执行与 `ZTB_BOOT_MODE_XIP=1` 片内原地执行，并可通过 `ZTB_GOLDEN_SLOT0=1` 启用只读出厂黄金槽。
 
 ### Roadmap
 

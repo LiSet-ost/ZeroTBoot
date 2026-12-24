@@ -164,6 +164,23 @@ int main(void)
     printf("[SKIP] 6. EC disabled (ZTB_ENABLE_EC=0)\n");
 #endif
 
-    printf("========== ALL 6 TEST SUITES PASSED ==========\n");
+#if ZTB_GOLDEN_SLOT0
+    /* 黄金槽保护验证：连续多轮升级后，Slot 0 的原始出厂固件必须保持 seq=1 且未被覆盖 */
+    ztb_sim_init();
+    assert(ztb_factory_ec_init() == ZTB_OK);
+    for (uint32_t v = 1; v <= 5; v++) {
+        make_test_image(img, sizeof(img), 0x20001000U, (uint8_t)(0x50U + v));
+        assert(ztb_upgrade_run(img, sizeof(img)) == ZTB_OK);
+    }
+    {
+        ztb_slot_status_t st_g[ZTB_SLOT_COUNT];
+        assert(ztb_slots_query(st_g) == ZTB_OK);
+        assert(st_g[0].valid && st_g[0].seq == 1U);
+    }
+    printf("[PASS] 6b. Golden Slot 0 remained untouched after 5 rolling upgrades\n");
+#endif
+
+    printf("========== ALL 6 TEST SUITES PASSED (mode=%s, golden0=%d) ==========\n",
+           ZTB_BOOT_MODE_XIP ? "XIP" : "RAM", (int)ZTB_GOLDEN_SLOT0);
     return 0;
 }
