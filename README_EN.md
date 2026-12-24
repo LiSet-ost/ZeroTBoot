@@ -100,6 +100,21 @@ ZeroTBoot/
 
 ---
 
+## Modular Architecture & Custom Extension Points
+
+ZeroTBoot separates its **immutable power-loss-safe core** from **6 pluggable / replaceable extension points**. The 3 core files (`core/ztb_boot.c`, `core/ztb_upgrade.c`, `core/ztb_crc32.c`) handle slot scanning, boot decision, Flash alignment, EC wear counting, and atomic ID commits, and typically require **zero modification**.
+
+| Extension Point | How to Customize / Replace | Typical Targets |
+| :--- | :--- | :--- |
+| **1. Storage Media & Layout** | Implement `ztb_plat_flash_*()` and `ztb_slot_layouts[]` | Internal Flash, ECC Flash, QSPI/SPI NOR, FRAM, EEPROM; equal slots or star heterogeneous sub-slots |
+| **2. Transport / OTA Channel** | Completely external to `core/`; stream chunks into `ztb_upgrade_*()` / `ztb_diff_*()` | UART, RS485, CAN, BLE, LoRa, 4G/HTTP, Ethernet, or background in-App OTA |
+| **3. Firmware Hash / Digest** | Set `ZTB_HASH_ALGO=2` and implement `ztb_plat_hash_init/update/final()` (`core/ztb_hash.h`) | SM3, hardware SHA accelerators, custom digests (`0`=CRC32, `1`=built-in pure C SHA-256) |
+| **4. Asymmetric Signature** | Set `ZTB_ENABLE_SIGN_VERIFY=1` and override weak `ztb_plat_verify_signature()` | Ed25519, ECDSA P-256, SM2, Secure Element (fail-closed by default) |
+| **5. Delta / Compression Algo** | Replace the 5 functions in `core/ztb_diff.c` (`begin/feed/finish/probe_patch/load_to_ram`) | Swap built-in `ZDIF v1` for `OP_ADD + Zero-RLE`, HDiffPatch, detools, LZSS/Heatshrink (`ztb_boot.c` & `ztb_upgrade.c` are 100% format-agnostic) |
+| **6. Board Helper Hooks** | Override `ZTB_WEAK` symbols in `core/ztb_plat_defaults.c` | DMA RAM copy (`ztb_plat_ram_read/write`), watchdog (`wdt_start/kick`), logging (`ztb_log`), XIP base (`xip_base`), warm-reset SRAM (`boot_shared`) |
+
+---
+
 ## Porting Guide
 
 Add `core/` source files and implement one `ztb_port_<chip>.c` file (see [ports/stm32/README.md](ports/stm32/README.md), [ports/bm3138/README.md](ports/bm3138/README.md), and [ports/bm3142/README.md](ports/bm3142/README.md)):

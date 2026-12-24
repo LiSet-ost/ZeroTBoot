@@ -59,6 +59,10 @@ ztb_err_t ztb_diff_abort(ztb_diff_ctx_t *dctx);
 /* 便捷封装：补丁包已完整在内存时的整体差分升级 */
 ztb_err_t ztb_diff_run(const uint8_t *patch, uint32_t patch_len);
 
+/* 轻校验小补丁子槽头格式（供 ztb_boot.c 扫描阶段调用，使核心基座对补丁内部格式 100% 盲视）：
+ * 返回 ZTB_OK 表示补丁头合法，ZTB_ERR_CRC/ZTB_ERR_PARAM 表示补丁无效，ZTB_ERR_IO 表示存储读写失败。 */
+ztb_err_t ztb_diff_probe_patch(uint32_t patch_slot, uint32_t patch_len);
+
 /* 启动期单遍流式拼装进 RAM（供 ztb_boot.c 加载小补丁子槽时调用，零重复读）：
  * 从 Slot 0 基线 + 子槽补丁直接拼装本体至 load_addr，同步输出最终固件摘要。 */
 ztb_err_t ztb_diff_load_to_ram(uint32_t patch_slot, const ztb_slot_status_t *info,

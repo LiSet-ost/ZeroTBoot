@@ -121,18 +121,13 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
     }
 
     if (is_patch) {
-        /* 小补丁子槽轻校验：检查补丁长度不超槽容且开头 4B 为 "ZDIF" */
-        uint8_t pmagic[4];
-        if (patch_len <= ZTB_DIFF_HDR_SIZE || patch_len > ztb_slot_area_size((uint32_t)(lt - ztb_slot_layouts))) {
+        /* 小补丁子槽轻校验：完全委托给差分模块，核心基座对补丁内部格式 100% 盲视 */
+        err = ztb_diff_probe_patch((uint32_t)(lt - ztb_slot_layouts), patch_len);
+        if (err == ZTB_ERR_CRC || err == ZTB_ERR_PARAM) {
             info->valid = false;
             return ZTB_OK;
         }
-        err = ztb_flash_read_aligned(fw_base, pmagic, 4U);
-        if (err) return err;
-        if (rd32_le(pmagic) != ZTB_DIFF_MAGIC) {
-            info->valid = false;
-            return ZTB_OK;
-        }
+        if (err != ZTB_OK) return err;
         hdr_len = ZTB_IMAGE_HEADER_SIZE;
     } else {
         /* 完整槽：校验 32B ZIMG v1 镜像头 */

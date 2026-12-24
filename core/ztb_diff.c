@@ -183,6 +183,22 @@ static ztb_err_t diff_replay_from_flash(uint32_t base_fw, uint32_t base_len,
     return ZTB_OK;
 }
 
+/* 轻校验小补丁子槽头格式（使 ztb_boot.c 无需感知补丁魔数或头长度，便于整体替换差分/压缩算法） */
+ztb_err_t ztb_diff_probe_patch(uint32_t patch_slot, uint32_t patch_len)
+{
+    if (patch_slot >= ZTB_SLOT_COUNT)
+        return ZTB_ERR_PARAM;
+    if (patch_len <= ZTB_DIFF_HDR_SIZE || patch_len > ztb_slot_area_size(patch_slot))
+        return ZTB_ERR_CRC;
+
+    uint8_t pmagic[4];
+    ztb_err_t err = ztb_flash_read_aligned(ztb_slot_layouts[patch_slot].fw_base, pmagic, 4U);
+    if (err != ZTB_OK) return err;
+    if (rd32_le(pmagic) != ZTB_DIFF_MAGIC)
+        return ZTB_ERR_CRC;
+    return ZTB_OK;
+}
+
 /* 启动期单遍流式拼装进 RAM（零重复读，不先通读 Slot 0） */
 ztb_err_t ztb_diff_load_to_ram(uint32_t patch_slot, const ztb_slot_status_t *info,
                                uint8_t actual_digest[ZTB_DIGEST_LEN])

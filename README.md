@@ -170,6 +170,24 @@ ZeroTBoot/
 
 ---
 
+## 模块化架构与可自定义扩展点
+
+ZeroTBoot 采用**“抗断电核心基座 + 6 个可插拔扩展点”**解耦设计。以下 **3 个核心基座文件**负责槽位扫描、启动决策、Flash 对齐、EC 磨损计数与 ID 区原子提交，通常**无需修改**：
+- `core/ztb_boot.c`、`core/ztb_upgrade.c`、`core/ztb_crc32.c`
+
+其余 6 个模块均可通过**平台回调、弱符号覆盖、编译宏或替换单文件**自由定制：
+
+| 扩展点 | 自定义 / 替换方式 | 典型替换目标 |
+| :--- | :--- | :--- |
+| **1. 存储介质与分区布局** | 实现 `ztb_plat_flash_*()` 与 `ztb_slot_layouts[]` | 片内 Flash、ECC Flash、QSPI/SPI NOR、FRAM、EEPROM；等大槽或星型非对称小补丁槽 |
+| **2. 通信与升级通道** | 完全外置在 `core/` 之外，流式喂入 `ztb_upgrade_*()` / `ztb_diff_*()` | UART、RS485、CAN、BLE、LoRa、4G/HTTP、以太网，或由 App 在后台直接调用 |
+| **3. 固件摘要 / 哈希算法** | 设 `ZTB_HASH_ALGO=2`，实现 `ztb_plat_hash_init/update/final()`（见 `core/ztb_hash.h`） | 国密 SM3、片内硬件 SHA 加速器、自定义校验算法（默认 `0`=CRC32、`1`=内置纯 C SHA-256） |
+| **4. 非对称签名验证** | 设 `ZTB_ENABLE_SIGN_VERIFY=1`，覆盖弱符号 `ztb_plat_verify_signature()` | Ed25519、ECDSA P-256、SM2、外部安全芯片（SE）验签（默认 fail-closed 拒绝提交） |
+| **5. 差分 / 压缩算法** | 替换 `core/ztb_diff.c` 的 5 个接口（`begin/feed/finish/probe_patch/load_to_ram`） | 替换内置 `ZDIF v1` 为 `OP_ADD + Zero-RLE`、HDiffPatch、detools、LZSS/Heatshrink 等（`ztb_boot.c` 与 `ztb_upgrade.c` 对补丁内部格式 100% 盲视） |
+| **6. 板级辅助钩子** | 覆盖 `core/ztb_plat_defaults.c` 中的 `ZTB_WEAK` 弱符号 | RAM 搬运改 DMA（`ztb_plat_ram_read/write`）、看门狗（`wdt_start/kick`）、日志（`ztb_log`）、XIP 基址（`xip_base`）、保留区指针（`boot_shared`） |
+
+---
+
 ## 移植到新 MCU
 
 将 `core/` 下的源文件加入工程，并新增一个平台适配文件 `ztb_port_<chip>.c`（完整实战示例见 **[BM3138 移植指南](ports/bm3138/README.md)** 与 **[STM32 HAL XIP 移植参考](ports/stm32/README.md)**）。
