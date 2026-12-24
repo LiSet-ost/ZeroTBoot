@@ -22,8 +22,19 @@ static void wr32_le(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)(v >> 24);
 }
 
-/* 构造带 32B ZIMG v1 镜像头的测试固件 */
-static void make_test_image(uint8_t *buf, uint32_t total_len, uint32_t load_addr, uint8_t seed)
+#if ZTB_ENABLE_SIGN_VERIFY
+static int g_sign_allow = 1;
+ztb_err_t ztb_plat_verify_signature(const uint8_t *digest, uint32_t digest_len,
+                                    uint32_t fw_base, uint32_t fw_len)
+{
+    (void)digest; (void)digest_len; (void)fw_base; (void)fw_len;
+    return g_sign_allow ? ZTB_OK : ZTB_ERR_VERIFY;
+}
+#endif
+
+/* 构造带 32B ZIMG v1 镜像头的测试固件（含安全版本号） */
+static void make_test_image_sv(uint8_t *buf, uint32_t total_len,
+                               uint32_t load_addr, uint8_t seed, uint32_t sec_ver)
 {
     memset(buf, 0xFF, ZTB_IMAGE_HEADER_SIZE);
     wr32_le(&buf[ZTB_IMAGE_MAGIC_OFFSET],   ZTB_IMAGE_MAGIC);
@@ -31,9 +42,15 @@ static void make_test_image(uint8_t *buf, uint32_t total_len, uint32_t load_addr
     wr32_le(&buf[ZTB_IMAGE_HDRLEN_OFFSET],  ZTB_IMAGE_HEADER_SIZE);
     wr32_le(&buf[ZTB_IMAGE_LOAD_OFFSET],    load_addr);
     wr32_le(&buf[ZTB_IMAGE_FLAGS_OFFSET],   0U);
+    wr32_le(&buf[ZTB_IMAGE_SECVER_OFFSET],  sec_ver);
     for (uint32_t i = ZTB_IMAGE_HEADER_SIZE; i < total_len; i++) {
         buf[i] = (uint8_t)((seed + i * 31U) & 0xFFU);
     }
+}
+
+static void make_test_image(uint8_t *buf, uint32_t total_len, uint32_t load_addr, uint8_t seed)
+{
+    make_test_image_sv(buf, total_len, load_addr, seed, 0U);
 }
 
 /* 标准外层引导循环：直接调用基座便捷入口 ztb_boot_run() */
@@ -180,7 +197,31 @@ int main(void)
     printf("[PASS] 6b. Golden Slot 0 remained untouched after 5 rolling upgrades\n");
 #endif
 
-    printf("========== ALL 6 TEST SUITES PASSED (mode=%s, golden0=%d) ==========\n",
-           ZTB_BOOT_MODE_XIP ? "XIP" : "RAM", (int)ZTB_GOLDEN_SLOT0);
+#if ZTB_ENABLE_ANTI_ROLLBACK || ZTB_ENABLE_SIGN_VERIFY
+    /* 7. 安全策略测试：防降级 (security_ver) 与验签拒绝 */
+    ztb_sim_init();
+    assert(ztb_factory_ec_init() == ZTB_OK);
+    make_test_image_sv(img, sizeof(img), 0x20001000U, 0x71U, 2U);
+    assert(ztb_upgrade_run(img, sizeof(img)) == ZTB_OK);
+#if ZTB_ENABLE_ANTI_ROLLBACK
+    make_test_image_sv(img, sizeof(img), 0x20001000U, 0x72U, 1U);
+    assert(ztb_upgrade_run(img, sizeof(img)) == ZTB_ERR_ROLLBACK);
+    make_test_image_sv(img, sizeof(img), 0x20001000U, 0x73U, 3U);
+    assert(ztb_upgrade_run(img, sizeof(img)) == ZTB_OK);
+#endif
+#if ZTB_ENABLE_SIGN_VERIFY
+    g_sign_allow = 0;
+    make_test_image_sv(img, sizeof(img), 0x20001000U, 0x74U, 4U);
+    assert(ztb_upgrade_run(img, sizeof(img)) == ZTB_ERR_VERIFY);
+    g_sign_allow = 1;
+#endif
+    printf("[PASS] 7. Security policy checks (anti-rollback=%d, sign-verify=%d)\n",
+           (int)ZTB_ENABLE_ANTI_ROLLBACK, (int)ZTB_ENABLE_SIGN_VERIFY);
+#else
+    printf("[SKIP] 7. Anti-rollback & sign-verify disabled\n");
+#endif
+
+    printf("========== ALL 7 TEST SUITES PASSED (mode=%s, hash=%d, golden0=%d) ==========\n",
+           ZTB_BOOT_MODE_XIP ? "XIP" : "RAM", (int)ZTB_HASH_ALGO, (int)ZTB_GOLDEN_SLOT0);
     return 0;
 }

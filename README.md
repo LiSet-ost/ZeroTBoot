@@ -274,6 +274,9 @@ if (sh && sh->magic == ZTB_BOOT_SHARED_MAGIC) {
 | `ZTB_INVALIDATE_BY_ERASE` | `0` | 置 `1` 时用擦除标识区替代写 `magic=0`（适配带 ECC 片内 Flash） |
 | `ZTB_BOOT_MODE_XIP` | `0` | 置 `1` 启用片内 Flash 原地执行（Direct-XIP，免 RAM 拷贝，配合 `ztb_plat_xip_base()`） |
 | `ZTB_GOLDEN_SLOT0` | `0` | 置 `1` 锁定 Slot 0 为只读出厂黄金槽（要求 `ZTB_SLOT_COUNT >= 3`，永不覆写与无效化） |
+| `ZTB_HASH_ALGO` | `0` | 固件摘要算法：`0`=CRC32（默认）、`1`=内置纯 C SHA-256、`2`=自定义平台回调（SM3/硬件加密） |
+| `ZTB_ENABLE_SIGN_VERIFY` | `0` | 置 `1` 开启提交前非对称验签钩子 `ztb_plat_verify_signature()`（默认 fail-closed） |
+| `ZTB_ENABLE_ANTI_ROLLBACK` | `0` | 置 `1` 开启安全版本号 `security_ver` 单调防降级（仅拦截升级入口，不干扰故障回退） |
 
 ---
 
@@ -303,9 +306,9 @@ ZeroTBoot 配套了从零硬件到真机物理断电的三层验证手段，均�
 
 ## 当前边界与演进规划
 
-### 当前版本（v1.1）适用边界
+### 当前版本（v1.2）适用边界
 
-- **完整性而非密码学防篡改**：默认采用 IEEE 802.3 CRC32 防 Flash 损坏与断电截断；如需防恶意刷机，需配合 v1.2 可插拔摘要/非对称验签扩展。
+- **按需裁剪安全等级**：默认 CRC32（~8 KB Flash）满足低成本抗断电场景；开启 `ZTB_HASH_ALGO=1`（SHA-256）+ `ZTB_ENABLE_SIGN_VERIFY=1` + `ZTB_ENABLE_ANTI_ROLLBACK=1` 即可满足联网工控/医疗/车载安全合规（物理级防擦除降级可按需外接芯片 OTP/eFuse）。
 - **双执行模式就绪**：支持默认的 RAM 搬移执行与 `ZTB_BOOT_MODE_XIP=1` 片内原地执行，并可通过 `ZTB_GOLDEN_SLOT0=1` 启用只读出厂黄金槽。
 
 ### Roadmap

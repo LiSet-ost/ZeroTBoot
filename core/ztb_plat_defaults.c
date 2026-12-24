@@ -55,3 +55,14 @@ ZTB_WEAK ztb_boot_shared_t *ztb_plat_boot_shared(void)
 {
     return NULL;
 }
+
+ZTB_WEAK ztb_err_t ztb_plat_verify_signature(const uint8_t *digest, uint32_t digest_len,
+                                             uint32_t fw_base, uint32_t fw_len)
+{
+    (void)digest;
+    (void)digest_len;
+    (void)fw_base;
+    (void)fw_len;
+    /* Fail-closed: 开启 ZTB_ENABLE_SIGN_VERIFY=1 时，平台必须覆盖实现真实非对称验签 */
+    return ZTB_ERR_VERIFY;
+}

@@ -3,6 +3,15 @@
 All notable changes to **ZeroTBoot** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [v1.2.0] - 2026-12-24
+
+### Added
+- **Pluggable integrity hash (`ZTB_HASH_ALGO`)**: `0` = CRC32 (default), `1` = built-in zero-dependency FIPS 180-4 SHA-256 (`core/ztb_sha256.c`), `2` = custom platform hash callbacks (SM3 / hardware accelerator).
+- **Asymmetric signature verification hook (`ZTB_ENABLE_SIGN_VERIFY=1`)**: fail-closed weak `ztb_plat_verify_signature()` invoked prior to ID area commit.
+- **Anti-rollback protection (`ZTB_ENABLE_ANTI_ROLLBACK=1`)**: monotonic `security_ver` check at upgrade commit without interfering with fault-recovery rollback.
+- **Packager update**: `tools/ztb_pack.py` adds `--security-ver` option and prints SHA-256 digest.
+- **Expanded PC self-tests**: Suite 7 verifying anti-rollback rejection and signature-verification failure handling.
+
 ## [v1.1.0] - 2026-12-24
 
 ### Added

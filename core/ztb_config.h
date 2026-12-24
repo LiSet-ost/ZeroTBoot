@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
+#include "ztb_hash.h"
 
 /* ================= 编译器弱符号宏（跨 GCC / Clang / ARMCC / ARMCLANG / MSVC） ================= */
 #if defined(__GNUC__) || defined(__clang__) || defined(__ARMCC_VERSION)
@@ -77,6 +78,16 @@
 #define ZTB_BOOT_MODE_XIP       (0U)
 #endif
 
+/* 安全扩展开关（均默认关闭，保持核心极简与零额外开销）：
+ *   ZTB_ENABLE_SIGN_VERIFY  =1：升级提交前调用 ztb_plat_verify_signature() 验签钩子
+ *   ZTB_ENABLE_ANTI_ROLLBACK=1：启用安全版本号单调防降级校验（拒绝旧版固件覆盖） */
+#ifndef ZTB_ENABLE_SIGN_VERIFY
+#define ZTB_ENABLE_SIGN_VERIFY   (0U)
+#endif
+#ifndef ZTB_ENABLE_ANTI_ROLLBACK
+#define ZTB_ENABLE_ANTI_ROLLBACK (0U)
+#endif
+
 /* 每槽三个区的基址均在平台文件中通过 ztb_slot_layouts[] 显式配置，三区物理位置
  * 可独立排布、无需连续，逻辑层一律通过 ztb_slot_layouts[i].xxx_base 访问。
  * 固件的 RAM 加载地址存于标识区（ZTB_ID_LOAD_OFFSET），由基座在升级 finish 时从
@@ -93,8 +104,10 @@ extern const ztb_slot_layout_t ztb_slot_layouts[ZTB_SLOT_COUNT];
 #define ZTB_ID_SEQ_OFFSET       (0x004U)
 #define ZTB_ID_FWLEN_OFFSET     (0x008U)
 #define ZTB_ID_FWCRC_OFFSET     (0x00CU)
-#define ZTB_ID_LOAD_OFFSET      (0x010U)            /* 固件 RAM 加载地址（镜像头解析而来，基座加载用） */
-#define ZTB_ID_RESERVED_OFFSET  (0x014U)            /* 0x014..0x1FB 保留，恒 0xFF（均在 CRC 范围内） */
+#define ZTB_ID_LOAD_OFFSET      (0x010U)            /* 固件 RAM/XIP 加载地址（镜像头解析而来） */
+#define ZTB_ID_SECVER_OFFSET    (0x014U)            /* 安全版本号（ZTB_ENABLE_ANTI_ROLLBACK=1 时校验，0xFFFFFFFF 视作 0） */
+#define ZTB_ID_FWDIGEST_OFFSET  (0x018U)            /* 扩展固件摘要区（32B，0x018..0x037，SHA-256/SM3 时使用） */
+#define ZTB_ID_RESERVED_OFFSET  (0x038U)            /* 0x038..0x1FB 保留，恒 0xFF（均在 CRC 范围内） */
 #define ZTB_ID_CRC_OFFSET       (0x1FCU)            /* id_crc32 @508，提交点：512B 分两次 256B 写，CRC 在后半段末尾 */
 #define ZTB_ID_CRC_SCOPE_LEN    (0x1FCU)            /* 校验范围 [0,0x1FC) 共 508B（不含 CRC 自身） */
 #define ZTB_ID_TOTAL_LEN        (512U)              /* 标识区总长（含内嵌 CRC） */
@@ -119,6 +132,7 @@ extern const ztb_slot_layout_t ztb_slot_layouts[ZTB_SLOT_COUNT];
 #define ZTB_IMAGE_HDRLEN_OFFSET  (0x08U)
 #define ZTB_IMAGE_LOAD_OFFSET    (0x0CU)         /* 头内 load_addr 偏移 */
 #define ZTB_IMAGE_FLAGS_OFFSET   (0x10U)
+#define ZTB_IMAGE_SECVER_OFFSET  (0x14U)         /* 安全版本号（4B，老镜像 0xFFFFFFFF 视作 0） */
 #define ZTB_IMAGE_FLAG_SIGNED    (0x00000001U)   /* 尾部存在签名 TLV（预留扩展） */
 
 /* ================= 加载策略开关 ================= */
@@ -149,7 +163,7 @@ typedef struct {
 } ztb_boot_shared_t;
 
 #define ZTB_BOOT_VERSION_MAJOR (1U)
-#define ZTB_BOOT_VERSION_MINOR (1U)
+#define ZTB_BOOT_VERSION_MINOR (2U)
 #define ZTB_BOOT_VERSION       ((ZTB_BOOT_VERSION_MAJOR << 16) | ZTB_BOOT_VERSION_MINOR)
 
 /* ================= 决策结果编码 =================
@@ -178,7 +192,9 @@ typedef enum {
     ZTB_ERR_CRC,
     ZTB_ERR_EC_EXHAUSTED,       /* 可用升级槽不足（全耗尽或仅剩 1 个可用槽） */
     ZTB_ERR_STATE,              /* 流式升级状态机非法调用 */
-    ZTB_ERR_NO_CHANNEL
+    ZTB_ERR_NO_CHANNEL,
+    ZTB_ERR_VERIFY,             /* 非对称签名验证失败 */
+    ZTB_ERR_ROLLBACK            /* 安全版本号低于当前版本（防降级拦截） */
 } ztb_err_t;
 
 /* 槽状态 */
@@ -187,7 +203,8 @@ typedef struct {
     uint32_t seq;
     uint32_t fw_len;      /* 固件区总字节数（含镜像头） */
     uint32_t hdr_len;     /* 镜像头长度（本体起点 = fw_base + hdr_len） */
-    uint32_t load_addr;   /* 固件本体加载目标 RAM 地址 */
+    uint32_t load_addr;   /* 固件本体加载目标 RAM/XIP 地址 */
+    uint32_t security_ver;/* 安全版本号（防降级） */
 } ztb_slot_status_t;
 
 /* ================= 平台接口（由端口文件实现） ================= */
@@ -223,6 +240,9 @@ void      ztb_plat_wdt_kick(void);                                              
 void      ztb_plat_hw_init(void);
 void      ztb_plat_reset(void);
 void      ztb_log(const char *fmt, ...);                                          /* 弱默认 printf */
+/* 非对称签名验证钩子（ZTB_ENABLE_SIGN_VERIFY=1 时在提交 ID 区前调用，弱默认 fail-closed 返回 ZTB_ERR_VERIFY） */
+ztb_err_t ztb_plat_verify_signature(const uint8_t *digest, uint32_t digest_len,
+                                    uint32_t fw_base, uint32_t fw_len);
 
 /* ================= 基座内部 Flash 对齐工具（基座实现） ================= */
 #define ZTB_MAX_ALIGN (64U)
@@ -238,9 +258,12 @@ ztb_err_t ztb_boot_query(ztb_slot_status_t st[ZTB_SLOT_COUNT]);
 ztb_err_t ztb_factory_ec_init(void);
 /* 缺陷槽即时无效化：收到 ZTB_BOOT_NEED_INVALIDATE 时由外层调用，同步清理共享区计数 */
 ztb_err_t ztb_slot_invalidate(uint32_t slot);
-/* 校验固件区开头的 32B 版本化镜像头 */
+/* 校验固件区开头的 32B 版本化镜像头（load_addr/hdr_len/sec_ver 均可为 NULL） */
 ztb_err_t ztb_image_header_check(uint32_t fw_base, uint32_t fw_len,
                                  uint32_t *load_addr, uint32_t *hdr_len);
+ztb_err_t ztb_image_header_parse(uint32_t fw_base, uint32_t fw_len,
+                                 uint32_t *load_addr, uint32_t *hdr_len,
+                                 uint32_t *security_ver);
 /* 启动决策：返回选中槽索引 / NEED_INVALIDATE / NEED_UPGRADE / BOOT_ERROR（纯只读） */
 ztb_boot_result_t ztb_boot_decision(void);
 /* 便捷启动入口：自动循环执行决策 + 缺陷槽无效化回退；仅在 NEED_UPGRADE / BOOT_ERROR 时返回 */
@@ -248,12 +271,13 @@ ztb_boot_result_t ztb_boot_run(void);
 
 /* 流式升级存储 API：begin -> write x N -> finish / abort */
 typedef struct {
-    uint32_t slot;     /* 目标槽索引 */
-    uint32_t fw_len;   /* 固件总长度 */
-    uint32_t fw_off;   /* 已写入固件偏移 */
-    uint32_t new_seq;  /* 本次升级 seq */
-    uint32_t crc;      /* 固件增量 CRC 中间态 */
-    uint8_t  state;    /* 0=空闲 1=写固件中 2=完成 */
+    uint32_t       slot;     /* 目标槽索引 */
+    uint32_t       fw_len;   /* 固件总长度 */
+    uint32_t       fw_off;   /* 已写入固件偏移 */
+    uint32_t       new_seq;  /* 本次升级 seq */
+    uint32_t       max_sec_ver; /* 当前有效槽中的最高安全版本号（防降级基线） */
+    ztb_hash_ctx_t hash;     /* 固件增量摘要上下文（CRC32 / SHA-256 / Custom） */
+    uint8_t        state;    /* 0=空闲 1=写固件中 2=完成 */
 } ztb_upgrade_ctx_t;
 
 ztb_err_t ztb_upgrade_begin(ztb_upgrade_ctx_t *ctx, uint32_t fw_len);

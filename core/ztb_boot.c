@@ -37,9 +37,25 @@ static bool load_addr_valid(uint32_t fw_base, uint32_t hdr_len, uint32_t load_ad
 #endif
 }
 
+/* 从标识区提取固件预期摘要（CRC32 取 0x00C 4B，SHA-256/Custom 取 0x018 完整摘要） */
+static void id_get_expected_digest(const uint8_t id[ZTB_ID_TOTAL_LEN], uint8_t out[ZTB_DIGEST_LEN])
+{
+#if (ZTB_HASH_ALGO == ZTB_HASH_ALGO_CRC32)
+    memcpy(out, &id[ZTB_ID_FWCRC_OFFSET], ZTB_DIGEST_LEN);
+#else
+    memcpy(out, &id[ZTB_ID_FWDIGEST_OFFSET], ZTB_DIGEST_LEN);
+#endif
+}
+
+/* 兼容解析安全版本号：未写入（0xFFFFFFFF）视作 0 */
+static uint32_t decode_secver(uint32_t raw)
+{
+    return (raw == 0xFFFFFFFFU) ? 0U : raw;
+}
+
 /* 单槽校验：
  *   fw_crc_check=false（启动侧轻校验）：只读标识区 512B + 镜像头 32B，不预读固件本体；
- *   fw_crc_check=true （升级侧全量校验）：额外分块校验固件区 fw_crc。 */
+ *   fw_crc_check=true （升级侧全量校验）：额外分块校验固件区完整摘要（CRC32 / SHA-256 / Custom）。 */
 static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t *info, bool fw_crc_check)
 {
     uint8_t id[ZTB_ID_TOTAL_LEN];
@@ -76,24 +92,25 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
 
     /* 固件区完整性（仅全量模式） */
     if (fw_crc_check) {
-        stored = rd32_le(&id[ZTB_ID_FWCRC_OFFSET]);
-        {
-            uint32_t crc = ztb_crc32_init();
-            remaining = fw_len;
-            off = 0;
-            while (remaining > 0) {
-                uint32_t n = remaining > sizeof(chunk) ? sizeof(chunk) : remaining;
-                err = ztb_flash_read_aligned(fw_base + off, chunk, n);
-                if (err) return err;
-                crc = ztb_crc32_update(crc, chunk, n);
-                off += n;
-                remaining -= n;
-                ztb_plat_wdt_kick();
-            }
-            if (ztb_crc32_final(crc) != stored) {
-                info->valid = false;
-                return ZTB_OK;
-            }
+        uint8_t expected[ZTB_DIGEST_LEN], actual[ZTB_DIGEST_LEN];
+        ztb_hash_ctx_t hctx;
+        id_get_expected_digest(id, expected);
+        ztb_hash_init(&hctx);
+        remaining = fw_len;
+        off = 0;
+        while (remaining > 0) {
+            uint32_t n = remaining > sizeof(chunk) ? sizeof(chunk) : remaining;
+            err = ztb_flash_read_aligned(fw_base + off, chunk, n);
+            if (err) return err;
+            ztb_hash_update(&hctx, chunk, n);
+            off += n;
+            remaining -= n;
+            ztb_plat_wdt_kick();
+        }
+        ztb_hash_final(&hctx, actual);
+        if (memcmp(actual, expected, ZTB_DIGEST_LEN) != 0) {
+            info->valid = false;
+            return ZTB_OK;
         }
     }
 
@@ -110,11 +127,12 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
         return ZTB_OK;
     }
 
-    info->valid     = true;
-    info->seq       = rd32_le(&id[ZTB_ID_SEQ_OFFSET]);
-    info->fw_len    = fw_len;
-    info->hdr_len   = hdr_len;
-    info->load_addr = rd32_le(&id[ZTB_ID_LOAD_OFFSET]);
+    info->valid        = true;
+    info->seq          = rd32_le(&id[ZTB_ID_SEQ_OFFSET]);
+    info->fw_len       = fw_len;
+    info->hdr_len      = hdr_len;
+    info->load_addr    = rd32_le(&id[ZTB_ID_LOAD_OFFSET]);
+    info->security_ver = decode_secver(rd32_le(&id[ZTB_ID_SECVER_OFFSET]));
     return ZTB_OK;
 }
 
@@ -126,7 +144,9 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
 #if !ZTB_BOOT_MODE_XIP && ZTB_BOOT_VERIFY_RAM_COPY
     uint8_t rb[256];
 #endif
-    uint32_t body_len, src, dst, exec_addr, remaining, n, stored, crc;
+    uint32_t body_len, src, dst, exec_addr, remaining, n;
+    uint8_t expected[ZTB_DIGEST_LEN], actual[ZTB_DIGEST_LEN];
+    ztb_hash_ctx_t hctx;
     ztb_err_t err;
 
     if (info->hdr_len < ZTB_IMAGE_HEADER_SIZE || info->hdr_len > info->fw_len)
@@ -141,23 +161,23 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
     if (!load_addr_valid(lt->fw_base, info->hdr_len, info->load_addr, body_len))
         return ZTB_ERR_PARAM;
 
-    /* 0) 读取标识区取 fw_crc32 基准 */
+    /* 0) 读取标识区取固件摘要基准 */
     err = ztb_flash_read_aligned(lt->id_base, id, sizeof(id));
     if (err) return err;
-    stored = rd32_le(&id[ZTB_ID_FWCRC_OFFSET]);
+    id_get_expected_digest(id, expected);
 
     /* 1) 分块校验（RAM 模式边搬边算；XIP 模式原地流式计算，不写 RAM） */
-    crc = ztb_crc32_init();
+    ztb_hash_init(&hctx);
     err = ztb_flash_read_aligned(lt->fw_base, buf, info->hdr_len);
     if (err) return err;
-    crc = ztb_crc32_update(crc, buf, info->hdr_len);
+    ztb_hash_update(&hctx, buf, info->hdr_len);
 
     remaining = body_len;
     while (remaining > 0) {
         n = remaining > sizeof(buf) ? sizeof(buf) : remaining;
         err = ztb_flash_read_aligned(src, buf, n);
         if (err) return err;
-        crc = ztb_crc32_update(crc, buf, n);
+        ztb_hash_update(&hctx, buf, n);
 #if !ZTB_BOOT_MODE_XIP
         err = ztb_plat_ram_write(dst, buf, n);
         if (err) return err;
@@ -169,8 +189,9 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
         remaining -= n;
         ztb_plat_wdt_kick();
     }
-    if (ztb_crc32_final(crc) != stored) {
-        ztb_log("[ztb] slot %u fw crc mismatch\n", (unsigned)slot_idx);
+    ztb_hash_final(&hctx, actual);
+    if (memcmp(actual, expected, ZTB_DIGEST_LEN) != 0) {
+        ztb_log("[ztb] slot %u fw digest mismatch\n", (unsigned)slot_idx);
         return ZTB_ERR_CRC;
     }
 

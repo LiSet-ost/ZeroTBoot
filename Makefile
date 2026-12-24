@@ -6,6 +6,7 @@ CORE_SRCS := \
 	core/ztb_boot.c \
 	core/ztb_upgrade.c \
 	core/ztb_crc32.c \
+	core/ztb_sha256.c \
 	core/ztb_plat_defaults.c
 
 SIM_SRCS := \
