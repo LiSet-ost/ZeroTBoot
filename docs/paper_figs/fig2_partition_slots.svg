@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="580" viewBox="0 0 1160 580">
+  <defs>
+    <style>
+      .sec { font-family: "SimHei", "Microsoft YaHei", sans-serif; font-size: 14px; font-weight: bold; fill: #111827; }
+      .box { font-family: "Microsoft YaHei", "SimSun", sans-serif; font-size: 13.5px; font-weight: bold; fill: #111827; }
+      .sub { font-family: "Microsoft YaHei", "SimSun", sans-serif; font-size: 12px; fill: #374151; }
+      .mono { font-family: "Consolas", "Times New Roman", monospace; font-size: 12px; fill: #111827; }
+      .mono-b { font-family: "Consolas", "Times New Roman", monospace; font-size: 12.5px; font-weight: bold; fill: #111827; }
+      .emph { font-family: "Microsoft YaHei", sans-serif; font-size: 12px; font-weight: bold; fill: #991b1b; }
+    </style>
+  </defs>
+
+  <rect width="1160" height="580" fill="#ffffff"/>
+
+  <!-- ==================== 第一层：NVM 整体划分 ==================== -->
+  <text x="24" y="28" class="sec">(1) NVM 物理存储空间整体划分（Bootloader 与升级写入范围物理隔离）</text>
+  <rect x="24" y="38" width="1112" height="82" fill="#ffffff" stroke="#6b7280" stroke-width="1.2"/>
+
+  <rect x="36" y="50" width="204" height="58" fill="#e5e7eb" stroke="#374151" stroke-width="1.4"/>
+  <text x="138" y="75" text-anchor="middle" class="box">Bootloader 隔离区</text>
+  <text x="138" y="95" text-anchor="middle" class="sub">位于写入范围之外</text>
+
+  <rect x="256" y="50" width="186" height="58" fill="#edf2f7" stroke="#1e3a5f" stroke-width="1.8"/>
+  <text x="349" y="75" text-anchor="middle" class="box" fill="#1e3a5f">槽位 Slot 0</text>
+  <text x="349" y="95" text-anchor="middle" class="sub">固件区 + 标识区 + EC 区</text>
+
+  <rect x="456" y="50" width="186" height="58" fill="#ffffff" stroke="#374151" stroke-width="1.3"/>
+  <text x="549" y="75" text-anchor="middle" class="box">槽位 Slot 1</text>
+  <text x="549" y="95" text-anchor="middle" class="sub">固件区 + 标识区 + EC 区</text>
+
+  <rect x="656" y="50" width="186" height="58" fill="#ffffff" stroke="#374151" stroke-width="1.3"/>
+  <text x="749" y="75" text-anchor="middle" class="box">槽位 Slot 2</text>
+  <text x="749" y="95" text-anchor="middle" class="sub">固件区 + 标识区 + EC 区</text>
+
+  <text x="880" y="85" text-anchor="middle" style="font-size:20px;font-weight:bold;fill:#6b7280;">···</text>
+
+  <rect x="916" y="50" width="208" height="58" fill="#ffffff" stroke="#374151" stroke-width="1.3"/>
+  <text x="1020" y="75" text-anchor="middle" class="box">槽位 Slot N−1</text>
+  <text x="1020" y="95" text-anchor="middle" class="sub">N ≥ 2（推荐 N ≥ 3）</text>
+
+  <!-- Clean connector 1 -> 2 -->
+  <path d="M 256 108 L 256 126 L 442 126 L 442 108" fill="none" stroke="#1e3a5f" stroke-width="1.3" stroke-dasharray="4,3"/>
+  <line x1="349" y1="126" x2="349" y2="168" stroke="#1e3a5f" stroke-width="1.4" stroke-dasharray="4,3"/>
+
+  <!-- ==================== 第二层：单槽三区 ==================== -->
+  <rect x="24" y="142" width="580" height="22" fill="#ffffff"/>
+  <text x="24" y="158" class="sec">(2) 单槽位 Slot i 逻辑三区（逻辑一一对应、物理地址可独立排布，按最小擦除单元对齐）</text>
+  <rect x="24" y="168" width="1112" height="104" fill="#f9fafb" stroke="#1e3a5f" stroke-width="1.3"/>
+
+  <!-- ID Area -->
+  <rect x="40" y="182" width="332" height="76" fill="#edf2f7" stroke="#1e3a5f" stroke-width="1.8"/>
+  <text x="206" y="206" text-anchor="middle" class="box" fill="#1e3a5f">标识区（Metadata / ID 区）</text>
+  <text x="206" y="226" text-anchor="middle" class="sub">物理 4 KB（与擦除扇区对齐）· 有效 512 B</text>
+  <text x="206" y="244" text-anchor="middle" class="emph">整块 id_crc32 保护：CRC 通过＝有效</text>
+
+  <!-- FW Area -->
+  <rect x="394" y="182" width="400" height="76" fill="#ffffff" stroke="#374151" stroke-width="1.4"/>
+  <text x="594" y="206" text-anchor="middle" class="box">固件区（Firmware 区）</text>
+  <text x="594" y="226" text-anchor="middle" class="sub">默认 64 KB（按整槽擦除，保持各槽布局统一）</text>
+  <text x="594" y="244" text-anchor="middle" class="sub">由标识区 fw_crc 覆盖校验（加载期边搬边算）</text>
+
+  <!-- EC Area -->
+  <rect x="816" y="182" width="304" height="76" fill="#ffffff" stroke="#374151" stroke-width="1.4"/>
+  <text x="968" y="206" text-anchor="middle" class="box">擦除计数区（EC 区）</text>
+  <text x="968" y="226" text-anchor="middle" class="sub">物理 4 KB · 出厂全 0xFF，擦除即清零 1 bit</text>
+  <text x="968" y="244" text-anchor="middle" class="sub">1→0 单向计量 32 768 次（剩余 ≤ 5 判废弃）</text>
+
+  <!-- Clean connector 2 -> 3 -->
+  <line x1="206" y1="258" x2="206" y2="322" stroke="#1e3a5f" stroke-width="1.4" stroke-dasharray="4,3"/>
+
+  <!-- ==================== 第三层：标识区 512 B 逻辑结构 ==================== -->
+  <rect x="24" y="294" width="440" height="22" fill="#ffffff"/>
+  <text x="24" y="310" class="sec">(3) 标识区 512 B 逻辑字段结构（对应正文表 2）及槽状态判定口径</text>
+
+  <rect x="24" y="322" width="1112" height="238" fill="#ffffff" stroke="#6b7280" stroke-width="1.2"/>
+
+  <!-- Field row -->
+  <rect x="44" y="344" width="116" height="66" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="102" y="365" text-anchor="middle" class="mono-b">seq</text>
+  <text x="102" y="383" text-anchor="middle" class="mono">0x000 (4 B)</text>
+  <text x="102" y="400" text-anchor="middle" class="sub">单调递增序号</text>
+
+  <rect x="160" y="344" width="128" height="66" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="224" y="365" text-anchor="middle" class="mono-b">magic</text>
+  <text x="224" y="383" text-anchor="middle" class="mono">0x004 (4 B)</text>
+  <text x="224" y="400" text-anchor="middle" class="sub">快速判空/写0失效</text>
+
+  <rect x="288" y="344" width="118" height="66" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="347" y="365" text-anchor="middle" class="mono-b">fw_len</text>
+  <text x="347" y="383" text-anchor="middle" class="mono">0x008 (4 B)</text>
+  <text x="347" y="400" text-anchor="middle" class="sub">固件长度</text>
+
+  <rect x="406" y="344" width="124" height="66" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="468" y="365" text-anchor="middle" class="mono-b">fw_crc</text>
+  <text x="468" y="383" text-anchor="middle" class="mono">0x00C (4 B)</text>
+  <text x="468" y="400" text-anchor="middle" class="sub">固件区 CRC32</text>
+
+  <rect x="530" y="344" width="124" height="66" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="592" y="365" text-anchor="middle" class="mono-b">load_addr</text>
+  <text x="592" y="383" text-anchor="middle" class="mono">0x010 (4 B)</text>
+  <text x="592" y="400" text-anchor="middle" class="sub">RAM 加载地址</text>
+
+  <rect x="654" y="344" width="286" height="66" fill="#f3f4f6" stroke="#6b7280" stroke-width="1.2"/>
+  <text x="797" y="365" text-anchor="middle" class="mono-b">reserved（保留扩展）</text>
+  <text x="797" y="383" text-anchor="middle" class="mono">0x014 ~ 0x1FB（488 B，恒 0xFF）</text>
+  <text x="797" y="400" text-anchor="middle" class="sub">全部纳入 id_crc32 校验范围</text>
+
+  <rect x="940" y="344" width="176" height="66" fill="#edf2f7" stroke="#991b1b" stroke-width="2"/>
+  <text x="1028" y="365" text-anchor="middle" class="mono-b" fill="#991b1b">id_crc32</text>
+  <text x="1028" y="383" text-anchor="middle" class="mono">0x1FC (4 B)</text>
+  <text x="1028" y="400" text-anchor="middle" class="emph">整块提交校验</text>
+
+  <!-- CRC scope bracket -->
+  <path d="M 44 418 L 44 432 L 936 432 L 936 418" fill="none" stroke="#991b1b" stroke-width="1.5"/>
+  <line x1="490" y1="432" x2="490" y2="446" stroke="#991b1b" stroke-width="1.5"/>
+  <line x1="490" y1="446" x2="1028" y2="446" stroke="#991b1b" stroke-width="1.5"/>
+  <line x1="1028" y1="446" x2="1028" y2="410" stroke="#991b1b" stroke-width="1.5"/>
+  <rect x="332" y="435" width="316" height="22" fill="#ffffff" stroke="#991b1b" stroke-width="1"/>
+  <text x="490" y="450" text-anchor="middle" class="emph">id_crc32 覆盖 0x000 ~ 0x1FB（共 508 B）</text>
+
+  <!-- Four slot states summary (2x2 clean grid) -->
+  <rect x="44" y="472" width="526" height="72" fill="#f9fafb" stroke="#d1d5db"/>
+  <text x="58" y="494" class="sub"><tspan font-weight="bold" fill="#111827">• 有效槽</tspan>：magic 与 id_crc32 均通过且未被证伪（加载与升级候选）</text>
+  <text x="58" y="516" class="sub"><tspan font-weight="bold" fill="#111827">• 无效槽</tspan>：magic 或 id_crc32 未通过（全擦除/已无效化，升级优先目标）</text>
+  <text x="58" y="536" class="sub"><tspan font-weight="bold" fill="#111827">• 无状态位本质</tspan>：四态均由槽内客观数据实时判定，不增设独立状态区</text>
+
+  <rect x="586" y="472" width="530" height="72" fill="#f9fafb" stroke="#d1d5db"/>
+  <text x="600" y="494" class="sub"><tspan font-weight="bold" fill="#111827">• 缺陷槽</tspan>：加载 fw_crc 失败或运行期崩溃超限 → 写 magic=0 即时归入无效槽</text>
+  <text x="600" y="516" class="sub"><tspan font-weight="bold" fill="#111827">• 废弃槽</tspan>：EC 剩余可写 bit ≤ 5 → 仍可只读加载，退出升级写入候选</text>
+  <text x="600" y="536" class="sub"><tspan font-weight="bold" fill="#111827">• 寿终保护</tspan>：非废弃可用槽仅剩 1 个时拒绝升级，避免覆写唯一健康版本</text>
+</svg>

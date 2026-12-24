@@ -1,0 +1,191 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1220" height="660" viewBox="0 0 1220 660">
+  <defs>
+    <style>
+      .sec { font-family: "SimHei", "Microsoft YaHei", sans-serif; font-size: 14px; font-weight: bold; fill: #111827; }
+      .node { font-family: "Microsoft YaHei", "SimSun", sans-serif; font-size: 13px; font-weight: bold; fill: #111827; }
+      .sub { font-family: "Microsoft YaHei", "SimSun", sans-serif; font-size: 11.8px; fill: #374151; }
+      .lbl { font-family: "Microsoft YaHei", sans-serif; font-size: 11.8px; font-weight: bold; fill: #111827; }
+      .lbl-r { font-family: "Microsoft YaHei", sans-serif; font-size: 11.8px; font-weight: bold; fill: #991b1b; }
+      .th { font-family: "Microsoft YaHei", sans-serif; font-size: 12px; font-weight: bold; fill: #ffffff; }
+      .td { font-family: "Consolas", "Microsoft YaHei", monospace; font-size: 12px; fill: #111827; }
+      .td-b { font-family: "Consolas", "Microsoft YaHei", monospace; font-size: 12px; font-weight: bold; fill: #1e3a5f; }
+      .td-r { font-family: "Consolas", "Microsoft YaHei", monospace; font-size: 12px; font-weight: bold; fill: #991b1b; }
+      .formula { font-family: "Times New Roman", "Microsoft YaHei", serif; font-size: 13px; fill: #111827; }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#374151"/>
+    </marker>
+    <marker id="a-r" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 10 5 L 0 8.5 z" fill="#991b1b"/>
+    </marker>
+  </defs>
+
+  <rect width="1220" height="660" fill="#ffffff"/>
+
+  <!-- ==================== 左侧：判决与回退流程图 ==================== -->
+  <rect x="20" y="18" width="686" height="624" fill="none" stroke="#9ca3af" stroke-width="1.1"/>
+  <text x="34" y="42" class="sec">(a) 启动判决、双路径缺陷检测与即时无效化回退流程</text>
+
+  <!-- Start -->
+  <rect x="180" y="60" width="176" height="34" rx="17" fill="#edf2f7" stroke="#1e3a5f" stroke-width="1.6"/>
+  <text x="268" y="82" text-anchor="middle" class="node" fill="#1e3a5f">系统上电 / 复位</text>
+  <line x1="268" y1="94" x2="268" y2="120" stroke="#374151" stroke-width="1.4" marker-end="url(#a)"/>
+
+  <!-- Scan IDs -->
+  <rect x="108" y="122" width="320" height="44" fill="#ffffff" stroke="#374151" stroke-width="1.3"/>
+  <text x="268" y="142" text-anchor="middle" class="node">纯只读扫描全部 N 个槽位标识区</text>
+  <text x="268" y="159" text-anchor="middle" class="sub">校验 magic 与整块 id_crc32，确定有效槽集合</text>
+  <line x1="268" y1="166" x2="268" y2="192" stroke="#374151" stroke-width="1.4" marker-end="url(#a)"/>
+
+  <!-- Diamond 1: Dynamic defect -->
+  <polygon points="268,194 416,232 268,270 120,232" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="268" y="228" text-anchor="middle" class="node">SRAM 保留区上次启动槽</text>
+  <text x="268" y="246" text-anchor="middle" class="sub">有效且尝试次数 ≥ M ?</text>
+
+  <!-- Yes -> Invalidate -->
+  <line x1="416" y1="232" x2="532" y2="232" stroke="#991b1b" stroke-width="1.4"/>
+  <line x1="532" y1="232" x2="532" y2="352" stroke="#991b1b" stroke-width="1.4" marker-end="url(#a-r)"/>
+  <text x="424" y="224" class="lbl-r">是（动态缺陷超限）</text>
+
+  <!-- No -> Diamond 2 -->
+  <line x1="268" y1="270" x2="268" y2="298" stroke="#374151" stroke-width="1.4" marker-end="url(#a)"/>
+  <text x="278" y="288" class="lbl">否</text>
+
+  <!-- Diamond 2: Any valid slot? -->
+  <polygon points="268,300 388,332 268,364 148,332" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="268" y="337" text-anchor="middle" class="node">存在有效槽位？</text>
+
+  <!-- No -> Upgrade -->
+  <line x1="148" y1="332" x2="72" y2="332" stroke="#374151" stroke-width="1.4"/>
+  <line x1="72" y1="332" x2="72" y2="574" stroke="#374151" stroke-width="1.4" marker-end="url(#a)"/>
+  <text x="80" y="324" class="lbl-r">否（全无效）</text>
+  <rect x="34" y="576" width="144" height="48" fill="#f3f4f6" stroke="#374151" stroke-width="1.4"/>
+  <text x="106" y="597" text-anchor="middle" class="node">进入升级模式</text>
+  <text x="106" y="614" text-anchor="middle" class="sub">等待外部升级命令</text>
+
+  <!-- Yes -> Load max seq -->
+  <line x1="268" y1="364" x2="268" y2="390" stroke="#374151" stroke-width="1.4" marker-end="url(#a)"/>
+  <text x="278" y="381" class="lbl">是</text>
+
+  <rect x="122" y="392" width="292" height="44" fill="#ffffff" stroke="#1e3a5f" stroke-width="1.4"/>
+  <text x="268" y="412" text-anchor="middle" class="node">选中 seq 最大槽 s_max</text>
+  <text x="268" y="429" text-anchor="middle" class="sub">边搬运至 RAM 边增量计算 fw_crc</text>
+  <line x1="268" y1="436" x2="268" y2="462" stroke="#374151" stroke-width="1.4" marker-end="url(#a)"/>
+
+  <!-- Diamond 3: fw_crc ok? -->
+  <polygon points="268,464 396,496 268,528 140,496" fill="#f9fafb" stroke="#374151" stroke-width="1.3"/>
+  <text x="268" y="501" text-anchor="middle" class="node">fw_crc 校验通过？</text>
+
+  <!-- No -> Invalidate -->
+  <line x1="396" y1="496" x2="532" y2="496" stroke="#991b1b" stroke-width="1.4"/>
+  <line x1="532" y1="496" x2="532" y2="432" stroke="#991b1b" stroke-width="1.4" marker-end="url(#a-r)"/>
+  <text x="412" y="488" class="lbl-r">否（静态损坏）</text>
+
+  <!-- Invalidate node -->
+  <rect x="454" y="354" width="232" height="76" fill="#f9fafb" stroke="#991b1b" stroke-width="1.7"/>
+  <text x="570" y="378" text-anchor="middle" class="lbl-r">缺陷槽即时持久化无效化</text>
+  <text x="570" y="398" text-anchor="middle" class="sub">写 magic = 0 破坏整块 id_crc32</text>
+  <text x="570" y="416" text-anchor="middle" class="sub">同步清零 SRAM 保留区计数</text>
+
+  <!-- Loop back to Scan IDs -->
+  <line x1="642" y1="354" x2="642" y2="144" stroke="#991b1b" stroke-width="1.5"/>
+  <line x1="642" y1="144" x2="430" y2="144" stroke="#991b1b" stroke-width="1.5" marker-end="url(#a-r)"/>
+  <rect x="520" y="118" width="150" height="20" fill="#ffffff"/>
+  <text x="595" y="133" text-anchor="middle" class="lbl-r">自动回退重选次新槽</text>
+
+  <!-- Yes -> Jump -->
+  <line x1="268" y1="528" x2="268" y2="554" stroke="#374151" stroke-width="1.4" marker-end="url(#a)"/>
+  <text x="278" y="545" class="lbl">是</text>
+
+  <rect x="196" y="556" width="490" height="68" fill="#edf2f7" stroke="#1e3a5f" stroke-width="1.6"/>
+  <text x="441" y="578" text-anchor="middle" class="node" fill="#1e3a5f">更新 SRAM 保留区（计数 +1）→ 跳转前开启看门狗 → 跳转执行</text>
+  <text x="441" y="598" text-anchor="middle" class="sub">• 启动健康：应用侧显式清零保留区计数（正常闭环）</text>
+  <text x="441" y="615" text-anchor="middle" class="sub">• 异常/自检失败：看门狗或软复位重入本流程，达 M 次即触发回退</text>
+
+  <!-- ==================== 右侧：N=3 演进表与公式演算 ==================== -->
+  <rect x="722" y="18" width="478" height="624" fill="none" stroke="#9ca3af" stroke-width="1.1"/>
+  <text x="736" y="42" class="sec">(b) N = 3 反向滚动、双级回退演进与个数演算</text>
+
+  <!-- Academic Three-Line Style Table -->
+  <line x1="738" y1="58" x2="1184" y2="58" stroke="#111827" stroke-width="1.8"/>
+  <rect x="738" y="59" width="446" height="28" fill="#1e3a5f"/>
+  <text x="792" y="78" text-anchor="middle" class="th">事件 / 阶段</text>
+  <text x="882" y="78" text-anchor="middle" class="th">Slot 0</text>
+  <text x="946" y="78" text-anchor="middle" class="th">Slot 1</text>
+  <text x="1010" y="78" text-anchor="middle" class="th">Slot 2</text>
+  <text x="1112" y="78" text-anchor="middle" class="th">目标槽 / 启动槽</text>
+
+  <!-- Rows -->
+  <rect x="738" y="87" width="446" height="28" fill="#ffffff"/>
+  <text x="792" y="106" text-anchor="middle" class="td">升级 k=1</text>
+  <text x="882" y="106" text-anchor="middle" class="td">—</text>
+  <text x="946" y="106" text-anchor="middle" class="td">—</text>
+  <text x="1010" y="106" text-anchor="middle" class="td-b">seq=1</text>
+  <text x="1112" y="106" text-anchor="middle" class="td">写S2 / 启S2</text>
+
+  <rect x="738" y="115" width="446" height="28" fill="#f9fafb"/>
+  <text x="792" y="134" text-anchor="middle" class="td">升级 k=2</text>
+  <text x="882" y="134" text-anchor="middle" class="td">—</text>
+  <text x="946" y="134" text-anchor="middle" class="td-b">seq=2</text>
+  <text x="1010" y="134" text-anchor="middle" class="td">seq=1</text>
+  <text x="1112" y="134" text-anchor="middle" class="td">写S1 / 启S1</text>
+
+  <rect x="738" y="143" width="446" height="28" fill="#ffffff"/>
+  <text x="792" y="162" text-anchor="middle" class="td">升级 k=3</text>
+  <text x="882" y="162" text-anchor="middle" class="td-b">seq=3</text>
+  <text x="946" y="162" text-anchor="middle" class="td">seq=2</text>
+  <text x="1010" y="162" text-anchor="middle" class="td">seq=1</text>
+  <text x="1112" y="162" text-anchor="middle" class="td">写S0 / 启S0</text>
+
+  <rect x="738" y="171" width="446" height="28" fill="#f9fafb"/>
+  <text x="792" y="190" text-anchor="middle" class="td">升级 k=4</text>
+  <text x="882" y="190" text-anchor="middle" class="td">seq=3</text>
+  <text x="946" y="190" text-anchor="middle" class="td">seq=2</text>
+  <text x="1010" y="190" text-anchor="middle" class="td-b">seq=4</text>
+  <text x="1112" y="190" text-anchor="middle" class="td">覆最旧S2 / 启S2</text>
+
+  <rect x="738" y="199" width="446" height="28" fill="#ffffff"/>
+  <text x="792" y="218" text-anchor="middle" class="td">升级 k=5</text>
+  <text x="882" y="218" text-anchor="middle" class="td">seq=3</text>
+  <text x="946" y="218" text-anchor="middle" class="td-b">seq=5</text>
+  <text x="1010" y="218" text-anchor="middle" class="td">seq=4</text>
+  <text x="1112" y="218" text-anchor="middle" class="td">覆最旧S1 / 启S1</text>
+
+  <line x1="738" y1="227" x2="1184" y2="227" stroke="#9ca3af" stroke-width="1" stroke-dasharray="4,3"/>
+  <rect x="738" y="228" width="446" height="24" fill="#f3f4f6"/>
+  <text x="961" y="244" text-anchor="middle" class="lbl-r">连续 2 级故障：S1 静态 CRC 损坏 + S2 连续 M 次动态崩溃</text>
+
+  <rect x="738" y="252" width="446" height="28" fill="#ffffff"/>
+  <text x="792" y="271" text-anchor="middle" class="td">第 1 级回退</text>
+  <text x="882" y="271" text-anchor="middle" class="td">seq=3</text>
+  <text x="946" y="271" text-anchor="middle" class="td-r">无效(×)</text>
+  <text x="1010" y="271" text-anchor="middle" class="td-b">seq=4</text>
+  <text x="1112" y="271" text-anchor="middle" class="td">1 次检出 → 切S2</text>
+
+  <rect x="738" y="280" width="446" height="28" fill="#edf2f7"/>
+  <text x="792" y="299" text-anchor="middle" class="td">第 2 级回退</text>
+  <text x="882" y="299" text-anchor="middle" class="td-b">seq=3 ✓</text>
+  <text x="946" y="299" text-anchor="middle" class="td-r">无效(×)</text>
+  <text x="1010" y="299" text-anchor="middle" class="td-r">无效(×)</text>
+  <text x="1112" y="299" text-anchor="middle" class="td-b">M 次检出 → 启S0</text>
+  <line x1="738" y1="308" x2="1184" y2="308" stroke="#111827" stroke-width="1.8"/>
+
+  <!-- Math Derivation Panel -->
+  <rect x="738" y="328" width="446" height="296" fill="#f9fafb" stroke="#9ca3af" stroke-width="1.1"/>
+  <text x="754" y="354" class="sec" fill="#1e3a5f">通用 N 槽回滚与恢复步数演算关系</text>
+  <line x1="754" y1="364" x2="1168" y2="364" stroke="#d1d5db" stroke-width="1"/>
+
+  <text x="754" y="390" class="formula"><tspan font-weight="bold">1. 稳态版本集合</tspan>（第 k ≥ N 次升级后）：</text>
+  <text x="772" y="412" class="formula">S_k = { k, k−1, …, k−N+1 }，且恒有 s_target ≠ s_active</text>
+
+  <text x="754" y="444" class="formula"><tspan font-weight="bold">2. 多级回退纵深</tspan>（当前有效槽数 K ≤ N，与正文 §3.5 一致）：</text>
+  <text x="772" y="466" class="formula">R = max(0, K − 1)，满槽上限 R_max = N − 1</text>
+
+  <text x="754" y="498" class="formula"><tspan font-weight="bold">3. 连续 r 个缺陷槽的收敛启动次数</tspan>（1 ≤ r ≤ K − 1）：</text>
+  <text x="772" y="520" class="formula">• 静态 CRC 缺陷：T_static = r + 1</text>
+  <text x="772" y="542" class="formula">• 动态崩溃（上限 M）：T_dynamic = r · M + 1</text>
+  <text x="772" y="562" class="sub">（如 N=3, M=3 时最坏 2 级动态回退需 2×3+1 = 7 次启动）</text>
+
+  <text x="754" y="592" class="formula"><tspan font-weight="bold">4. 寿命退化边界</tspan>（废弃槽数 D，可用槽 A = N − D）：</text>
+  <text x="772" y="612" class="formula">A ≥ 2 允许安全升级；A = 1 拒绝升级以保护唯一运行槽</text>
+</svg>

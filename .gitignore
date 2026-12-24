@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+*.o
+*.obj
+*.a
+*.lib
+*.exe
+ztb_pc_sim_test
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc
