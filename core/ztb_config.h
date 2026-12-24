@@ -80,6 +80,16 @@
 #error "ZTB_GOLDEN_SLOT0=1 requires ZTB_SLOT_COUNT >= 3"
 #endif
 
+/* 特权全量更新黄金槽 Slot 0 开关（慎用！默认关闭）：
+ *   =0（默认）禁止运行期改写已落盘的黄金槽 Slot 0
+ *   =1 启用 ztb_golden_update_*() 特权接口，允许全量替换 Slot 0 基线固件；
+ *      ⚠️ 警告：擦写 Slot 0 期间不具备抗断电保护，调用方必须确保供电绝对稳定（严禁断电），
+ *      且成功后会自动使所有基于旧基线的星型补丁子槽失效！ */
+#ifndef ZTB_ENABLE_GOLDEN_UPDATE
+#define ZTB_ENABLE_GOLDEN_UPDATE (0U)
+#endif
+#define ZTB_GOLDEN_UPDATE_MAGIC  (0x52455052U) /* "REPR" 显式确认魔数，防止误调用 */
+
 /* 启动执行模式：
  *   =0（默认）RAM 加载模式：边搬运至 RAM 边校验，适合外置 NOR 或大 RAM MCU
  *   =1 原地执行模式（Direct-XIP）：不搬移至 RAM，片内 Flash 原地流式校验后跳转 */
@@ -313,6 +323,15 @@ ztb_err_t ztb_upgrade_finish(ztb_upgrade_ctx_t *ctx);
 ztb_err_t ztb_upgrade_abort(ztb_upgrade_ctx_t *ctx);
 /* 便捷封装：固件已完整在内存时的整体升级 */
 ztb_err_t ztb_upgrade_run(const uint8_t *img, uint32_t len);
+
+#if ZTB_GOLDEN_SLOT0 && ZTB_ENABLE_GOLDEN_UPDATE
+/* ⚠️ 特权接口（慎用！严禁断电！）：全量更新黄金基线槽 Slot 0。
+ * 必须传入 confirm_magic == ZTB_GOLDEN_UPDATE_MAGIC 才允许执行；
+ * 擦写 Slot 0 期间无抗断电保护，且提交成功后将自动无效化所有依赖旧基线的星型补丁子槽。 */
+ztb_err_t ztb_golden_update_begin(ztb_upgrade_ctx_t *ctx, uint32_t fw_len, uint32_t confirm_magic);
+ztb_err_t ztb_golden_update_finish(ztb_upgrade_ctx_t *ctx);
+ztb_err_t ztb_golden_update_run(const uint8_t *img, uint32_t len, uint32_t confirm_magic);
+#endif
 
 /* 内部辅助：小补丁子槽准备与标识区提交（供 ztb_diff.c 在 ZTB_STAR_DELTA_MODE=1 时复用） */
 uint32_t  ztb_slot_area_size(uint32_t slot);

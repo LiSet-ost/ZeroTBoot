@@ -137,6 +137,7 @@ Add `core/` source files and implement one `ztb_port_<chip>.c` file (see [ports/
 | `ZTB_ENABLE_ANTI_ROLLBACK` | `0` | `1` = enforce monotonic `security_ver` at upgrade commit |
 | `ZTB_STAR_DELTA_MODE` | `0` | `1` = star small-patch sub-slots (1 large Golden Slot 0 + compact patch slots; RAM mode only) |
 | `ZTB_DELTA_SLOT_SIZE` | `16KB` | Compact patch sub-slot capacity when `ZTB_STAR_DELTA_MODE=1` |
+| `ZTB_ENABLE_GOLDEN_UPDATE` | `0` | ⚠️ **Use with caution!** `1` = enable privileged `ztb_golden_update_*()` to full-flash `Slot 0` (NOT power-loss-safe during erase/write; DO NOT power off; auto-invalidates old patch sub-slots) |
 
 ---
 

@@ -67,3 +67,14 @@ Flash 异构布局（以 64KB 完整固件 + 16KB 小补丁子槽、N=3 为例�
      - 通过 → 写 SRAM 共享区、开看门狗、跳转 RAM；
      - 失败 → 无效化该子槽，自动回退次新子槽重新拼装；全部子槽异常则退回 `Slot 0` 完整黄金固件；
      - 若黄金槽 `Slot 0` 自身物理损坏 → 直接返回 `ZTB_BOOT_NEED_UPGRADE` 进入救砖模式，绝不死循环。
+
+---
+
+## 5. 特权全量更新黄金槽 Slot 0（⚠️ 慎用，严禁断电）
+
+当星型小补丁模式（`ZTB_STAR_DELTA_MODE=1`）确实需要进行无法装入小补丁子槽的大版本重构时，可显式开启编译宏 `ZTB_ENABLE_GOLDEN_UPDATE=1`（默认 `0` 关闭），并通过特权接口 `ztb_golden_update_begin / ztb_upgrade_write / ztb_golden_update_finish`（或 `ztb_golden_update_run`）全量替换 `Slot 0` 基线固件：
+
+- **双重防误触**：必须同时满足编译宏 `ZTB_ENABLE_GOLDEN_UPDATE=1` 且调用时显式传入确认魔数 `ZTB_GOLDEN_UPDATE_MAGIC`（`0x52455052` / `"REPR"`）。
+- **⚠️ 断电风险警告**：擦写 `Slot 0` 期间**不具备抗断电保护**（若在擦写 `Slot 0` 半途掉电，所有依赖 `Slot 0` 的补丁子槽也会随之失效，设备将退回 `ZTB_BOOT_NEED_UPGRADE` 救砖升级模式）。**仅限供电绝对可靠的产线或维护窗口慎用，严禁在易断电现场常规 OTA 中调用！**
+- **旧补丁自动清理**：`Slot 0` 新基线提交成功后，框架会自动将所有带有 `ZTB_ID_FLAG_DELTA_PATCH` 标志的旧子槽无效化，彻底杜绝后续回退到基于老基线的补丁。
+

@@ -362,6 +362,22 @@ int main(void)
             assert(ztb_plat_ram_read(0x20001000U, ram_chk, body_len) == ZTB_OK);
             assert(memcmp(ram_chk, &img_v1[ZTB_IMAGE_HEADER_SIZE], body_len) == 0);
 
+#if ZTB_ENABLE_GOLDEN_UPDATE
+            /* 特权全量更新黄金槽 Slot 0（须传入显式确认魔数，更新后旧补丁子槽自动无效化） */
+            static uint8_t img_v0_new[4096];
+            make_test_image_sv(img_v0_new, sizeof(img_v0_new), 0x20001000U, 0x99U, 5U);
+            assert(ztb_golden_update_run(img_v0_new, sizeof(img_v0_new), 0x12345678U) == ZTB_ERR_PARAM);
+            assert(ztb_golden_update_run(img_v0_new, sizeof(img_v0_new), ZTB_GOLDEN_UPDATE_MAGIC) == ZTB_OK);
+            assert(ztb_boot_query(st_d) == ZTB_OK);
+            assert(st_d[0].valid && !st_d[1].valid && !st_d[2].valid);
+            ztb_sim_cold_reset();
+            res = boot_with_recovery();
+            assert(res == 0U);
+            assert(ztb_plat_ram_read(0x20001000U, ram_chk, body_len) == ZTB_OK);
+            assert(memcmp(ram_chk, &img_v0_new[ZTB_IMAGE_HEADER_SIZE], body_len) == 0);
+            printf("[PASS] 8e. Privileged Golden Slot 0 full update (magic guarded, old patches invalidated)\n");
+#endif
+
             /* 损坏黄金槽 Slot 0 -> 不死循环，安全进入救砖模式 ZTB_BOOT_NEED_UPGRADE */
             ztb_sim_corrupt_flash(ztb_slot_layouts[0].fw_base + 128U, 0x00U);
             ztb_sim_cold_reset();

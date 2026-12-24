@@ -293,6 +293,7 @@ if (sh && sh->magic == ZTB_BOOT_SHARED_MAGIC) {
 | `ZTB_ENABLE_ANTI_ROLLBACK` | `0` | 置 `1` 开启安全版本号 `security_ver` 单调防降级（仅拦截升级入口，不干扰故障回退） |
 | `ZTB_STAR_DELTA_MODE` | `0` | 置 `1` 启用星型小补丁子槽模式（1 大黄金槽 + 多小补丁子槽，省 50%+ Flash，启动期单遍拼装进 RAM；需 `ZTB_GOLDEN_SLOT0=1` 且 `ZTB_BOOT_MODE_XIP=0`） |
 | `ZTB_DELTA_SLOT_SIZE` | `16KB` | 星型小补丁子槽容量（`ZTB_STAR_DELTA_MODE=1` 时有效，须为 `erase_min` 整数倍） |
+| `ZTB_ENABLE_GOLDEN_UPDATE` | `0` | ⚠️ **慎用！** 置 `1` 开启 `ztb_golden_update_*()` 特权全量更新 `Slot 0`（擦写期间无抗断电保护、严禁断电，成功后自动失效旧补丁子槽） |
 
 ---
 

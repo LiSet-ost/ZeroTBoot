@@ -654,3 +654,99 @@ ztb_err_t ztb_upgrade_run(const uint8_t *img, uint32_t len)
     if (err) { ztb_upgrade_abort(&ctx); return err; }
     return ZTB_OK;
 }
+
+#if ZTB_GOLDEN_SLOT0 && ZTB_ENABLE_GOLDEN_UPDATE
+/* ⚠️ 特权全量更新黄金基线槽 Slot 0（慎用！擦写期间无抗断电保护，严禁断电！） */
+ztb_err_t ztb_golden_update_begin(ztb_upgrade_ctx_t *ctx, uint32_t fw_len, uint32_t confirm_magic)
+{
+    ztb_flash_geometry_t geo;
+    ztb_slot_status_t st[ZTB_SLOT_COUNT];
+    uint32_t n_max = 0, sec_max = 0;
+    ztb_err_t err;
+
+    if (ctx == NULL || confirm_magic != ZTB_GOLDEN_UPDATE_MAGIC)
+        return ZTB_ERR_PARAM;
+    if (fw_len < ZTB_IMAGE_HEADER_SIZE || fw_len > ZTB_FW_AREA_SIZE)
+        return ZTB_ERR_PARAM;
+
+    err = geo_get(&geo);
+    if (err) return err;
+    err = layout_check(&geo);
+    if (err) return err;
+
+    err = ztb_boot_query(st);
+    if (err) return err;
+    for (uint32_t i = 0; i < ZTB_SLOT_COUNT; i++) {
+        if (st[i].valid) {
+            if (st[i].seq > n_max) n_max = st[i].seq;
+            if (st[i].security_ver > sec_max) sec_max = st[i].security_ver;
+        }
+    }
+    if (n_max == 0xFFFFFFFFU)
+        return ZTB_ERR_STATE;
+
+    ztb_log("[ztb] WARNING: updating Golden Slot 0 (len=%u)! DO NOT POWER OFF!\n",
+            (unsigned)fw_len);
+
+    err = ztb_flash_erase_range(ztb_slot_layouts[0].fw_base, ZTB_FW_AREA_SIZE);
+    if (err) return err;
+    (void)ec_increment(ztb_slot_layouts[0].ec_base);
+
+    ctx->slot        = 0U;
+    ctx->fw_len      = fw_len;
+    ctx->fw_off      = 0U;
+    ctx->new_seq     = n_max + 1U;
+    ctx->max_sec_ver = sec_max;
+    ctx->fw_crc32    = ztb_crc32_init();
+    ztb_hash_init(&ctx->hash);
+    ctx->state       = 1U;
+    return ZTB_OK;
+}
+
+ztb_err_t ztb_golden_update_finish(ztb_upgrade_ctx_t *ctx)
+{
+    if (ctx == NULL || ctx->slot != 0U)
+        return ZTB_ERR_STATE;
+
+    ztb_err_t err = ztb_upgrade_finish(ctx);
+    if (err != ZTB_OK) return err;
+
+    /* 黄金基线已替换为新版，立即无效化所有依赖旧基线的星型补丁子槽，防止回退错配 */
+    ztb_slot_status_t st[ZTB_SLOT_COUNT];
+    if (ztb_boot_query(st) == ZTB_OK) {
+        for (uint32_t i = 1U; i < ZTB_SLOT_COUNT; i++) {
+            if (st[i].valid && ((st[i].slot_flags & ZTB_ID_FLAG_DELTA_PATCH) != 0U)) {
+                (void)ztb_slot_invalidate(i);
+            }
+        }
+    }
+    ztb_log("[ztb] Golden Slot 0 updated (seq=%u); obsolete patch sub-slots invalidated\n",
+            (unsigned)ctx->new_seq);
+    return ZTB_OK;
+}
+
+ztb_err_t ztb_golden_update_run(const uint8_t *img, uint32_t len, uint32_t confirm_magic)
+{
+    ztb_upgrade_ctx_t ctx;
+    ztb_err_t err;
+
+    if (img == NULL)
+        return ZTB_ERR_PARAM;
+
+    err = ztb_golden_update_begin(&ctx, len, confirm_magic);
+    if (err) return err;
+
+    uint32_t remain = len, off = 0;
+    while (remain > 0) {
+        uint32_t n = remain > 256U ? 256U : remain;
+        err = ztb_upgrade_write(&ctx, img + off, n);
+        if (err) { (void)ztb_upgrade_abort(&ctx); return err; }
+        off += n;
+        remain -= n;
+    }
+
+    err = ztb_golden_update_finish(&ctx);
+    if (err) { (void)ztb_upgrade_abort(&ctx); return err; }
+    return ZTB_OK;
+}
+#endif
