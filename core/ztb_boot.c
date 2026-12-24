@@ -4,6 +4,7 @@
  * 失效标记（ztb_slot_invalidate）由调用者在收到 NEED_INVALIDATE 后显式触发，保持启动决策纯只读。
  */
 #include "ztb_config.h"
+#include "ztb_diff.h"
 #include <string.h>
 
 /* 小端读取 u32 */
@@ -90,8 +91,13 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
         return ZTB_OK;
     }
 
-    /* 固件区完整性（仅全量模式） */
-    if (fw_crc_check) {
+    uint32_t raw_flags = rd32_le(&id[ZTB_ID_FLAGS_OFFSET]);
+    uint32_t slot_flags = (raw_flags == 0xFFFFFFFFU) ? 0U : raw_flags;
+    bool is_patch = ((slot_flags & ZTB_ID_FLAG_DELTA_PATCH) != 0U);
+    uint32_t patch_len = is_patch ? rd32_le(&id[ZTB_ID_PATCHLEN_OFFSET]) : 0U;
+
+    /* 固件区完整性（仅全量查询且非补丁槽；补丁槽在提交前干跑及启动拼装时做端到端完整校验） */
+    if (fw_crc_check && !is_patch) {
         uint8_t expected[ZTB_DIGEST_LEN], actual[ZTB_DIGEST_LEN];
         ztb_hash_ctx_t hctx;
         id_get_expected_digest(id, expected);
@@ -114,11 +120,27 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
         }
     }
 
-    /* 镜像头校验 */
-    err = ztb_image_header_check(fw_base, fw_len, NULL, &hdr_len);
-    if (err) {
-        info->valid = false;
-        return ZTB_OK;
+    if (is_patch) {
+        /* 小补丁子槽轻校验：检查补丁长度不超槽容且开头 4B 为 "ZDIF" */
+        uint8_t pmagic[4];
+        if (patch_len <= ZTB_DIFF_HDR_SIZE || patch_len > ztb_slot_area_size((uint32_t)(lt - ztb_slot_layouts))) {
+            info->valid = false;
+            return ZTB_OK;
+        }
+        err = ztb_flash_read_aligned(fw_base, pmagic, 4U);
+        if (err) return err;
+        if (rd32_le(pmagic) != ZTB_DIFF_MAGIC) {
+            info->valid = false;
+            return ZTB_OK;
+        }
+        hdr_len = ZTB_IMAGE_HEADER_SIZE;
+    } else {
+        /* 完整槽：校验 32B ZIMG v1 镜像头 */
+        err = ztb_image_header_check(fw_base, fw_len, NULL, &hdr_len);
+        if (err) {
+            info->valid = false;
+            return ZTB_OK;
+        }
     }
 
     /* load_addr 合法性检查 */
@@ -134,6 +156,8 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
     info->hdr_len      = hdr_len;
     info->load_addr    = rd32_le(&id[ZTB_ID_LOAD_OFFSET]);
     info->security_ver = decode_secver(rd32_le(&id[ZTB_ID_SECVER_OFFSET]));
+    info->slot_flags   = slot_flags;
+    info->patch_len    = patch_len;
     return ZTB_OK;
 }
 
@@ -167,56 +191,66 @@ static ztb_err_t load_and_jump(uint32_t slot_idx, const ztb_slot_status_t *info)
     if (err) return err;
     id_get_expected_digest(id, expected);
 
-    /* 1) 分块校验（RAM 模式边搬边算；XIP 模式原地流式计算，不写 RAM） */
-    ztb_hash_init(&hctx);
-    err = ztb_flash_read_aligned(lt->fw_base, buf, info->hdr_len);
-    if (err) return err;
-    ztb_hash_update(&hctx, buf, info->hdr_len);
-
-    remaining = body_len;
-    while (remaining > 0) {
-        n = remaining > sizeof(buf) ? sizeof(buf) : remaining;
-        err = ztb_flash_read_aligned(src, buf, n);
-        if (err) return err;
-        ztb_hash_update(&hctx, buf, n);
-#if !ZTB_BOOT_MODE_XIP
-        err = ztb_plat_ram_write(dst, buf, n);
-        if (err) return err;
-        dst += n;
-#else
-        (void)dst;
-#endif
-        src += n;
-        remaining -= n;
-        ztb_plat_wdt_kick();
-    }
-    ztb_hash_final(&hctx, actual);
-    if (memcmp(actual, expected, ZTB_DIGEST_LEN) != 0) {
-        ztb_log("[ztb] slot %u fw digest mismatch\n", (unsigned)slot_idx);
-        return ZTB_ERR_CRC;
-    }
-
-#if !ZTB_BOOT_MODE_XIP && ZTB_BOOT_VERIFY_RAM_COPY
-    /* 2)（可选）RAM 二次逐字节回读比对 */
-    src = lt->fw_base + info->hdr_len;
-    dst = info->load_addr;
-    remaining = body_len;
-    while (remaining > 0) {
-        n = remaining > sizeof(buf) ? sizeof(buf) : remaining;
-        err = ztb_flash_read_aligned(src, buf, n);
-        if (err) return err;
-        err = ztb_plat_ram_read(dst, rb, n);
-        if (err) return err;
-        if (memcmp(buf, rb, n) != 0) {
-            ztb_log("[ztb] slot %u ram verify mismatch\n", (unsigned)slot_idx);
+    if ((info->slot_flags & ZTB_ID_FLAG_DELTA_PATCH) != 0U) {
+        /* 1a) 星型小补丁子槽：单遍流式将 Slot 0 + 子槽补丁拼装进 RAM 并同步算最终摘要（零重复读） */
+        err = ztb_diff_load_to_ram(slot_idx, info, actual);
+        if (err != ZTB_OK) return err;
+        if (memcmp(actual, expected, ZTB_DIGEST_LEN) != 0) {
+            ztb_log("[ztb] star-patch slot %u reconstructed digest mismatch\n", (unsigned)slot_idx);
             return ZTB_ERR_CRC;
         }
-        src += n;
-        dst += n;
-        remaining -= n;
-        ztb_plat_wdt_kick();
-    }
+    } else {
+        /* 1b) 完整固件槽：分块校验（RAM 模式边搬边算；XIP 模式原地流式计算，不写 RAM） */
+        ztb_hash_init(&hctx);
+        err = ztb_flash_read_aligned(lt->fw_base, buf, info->hdr_len);
+        if (err) return err;
+        ztb_hash_update(&hctx, buf, info->hdr_len);
+
+        remaining = body_len;
+        while (remaining > 0) {
+            n = remaining > sizeof(buf) ? sizeof(buf) : remaining;
+            err = ztb_flash_read_aligned(src, buf, n);
+            if (err) return err;
+            ztb_hash_update(&hctx, buf, n);
+#if !ZTB_BOOT_MODE_XIP
+            err = ztb_plat_ram_write(dst, buf, n);
+            if (err) return err;
+            dst += n;
+#else
+            (void)dst;
 #endif
+            src += n;
+            remaining -= n;
+            ztb_plat_wdt_kick();
+        }
+        ztb_hash_final(&hctx, actual);
+        if (memcmp(actual, expected, ZTB_DIGEST_LEN) != 0) {
+            ztb_log("[ztb] slot %u fw digest mismatch\n", (unsigned)slot_idx);
+            return ZTB_ERR_CRC;
+        }
+
+#if !ZTB_BOOT_MODE_XIP && ZTB_BOOT_VERIFY_RAM_COPY
+        /* 2)（可选）RAM 二次逐字节回读比对 */
+        src = lt->fw_base + info->hdr_len;
+        dst = info->load_addr;
+        remaining = body_len;
+        while (remaining > 0) {
+            n = remaining > sizeof(buf) ? sizeof(buf) : remaining;
+            err = ztb_flash_read_aligned(src, buf, n);
+            if (err) return err;
+            err = ztb_plat_ram_read(dst, rb, n);
+            if (err) return err;
+            if (memcmp(buf, rb, n) != 0) {
+                ztb_log("[ztb] slot %u ram verify mismatch\n", (unsigned)slot_idx);
+                return ZTB_ERR_CRC;
+            }
+            src += n;
+            dst += n;
+            remaining -= n;
+            ztb_plat_wdt_kick();
+        }
+#endif
+    }
 
 #if ZTB_BOOT_MODE_XIP
     exec_addr = (info->load_addr != 0U) ? info->load_addr
@@ -364,6 +398,13 @@ ztb_boot_result_t ztb_boot_run(void)
         ztb_boot_result_t r = ztb_boot_decision();
         if (ZTB_BOOT_IS_INVALIDATE(r)) {
             uint8_t bad_slot = ZTB_BOOT_INVALIDATE_SLOT(r);
+#if ZTB_GOLDEN_SLOT0
+            /* 黄金槽作为最后防线若自身物理损坏，直接进入救砖升级模式，绝不死循环 */
+            if (bad_slot == 0U) {
+                ztb_log("[ztb] golden slot 0 corrupted -> enter recovery upgrade\n");
+                return ZTB_BOOT_NEED_UPGRADE;
+            }
+#endif
             if (ztb_slot_invalidate(bad_slot) != ZTB_OK)
                 return ZTB_BOOT_ERROR;
             continue;

@@ -225,20 +225,20 @@ int main(void)
 #endif
 
 #if ZTB_GOLDEN_SLOT0
-    /* 6b. 黄金槽保护验证：连续多轮升级只在 Slot 1..N-1 滚动，绝不触碰只读 Slot 0 */
+    /* 6b. 黄金槽保护验证：首次灌装自动落盘 Slot 0（seq=1），此后 5 轮滚动升级绝不覆写 Slot 0 */
     ztb_sim_init();
     assert(ztb_factory_ec_init() == ZTB_OK);
-    for (uint32_t v = 1; v <= 5; v++) {
+    for (uint32_t v = 1; v <= 6; v++) {
         make_test_image(img, sizeof(img), 0x20001000U, (uint8_t)(0x50U + v));
         assert(ztb_upgrade_run(img, sizeof(img)) == ZTB_OK);
     }
     {
         ztb_slot_status_t st_g[ZTB_SLOT_COUNT];
         assert(ztb_slots_query(st_g) == ZTB_OK);
-        assert(!st_g[0].valid);
+        assert(st_g[0].valid && st_g[0].seq == 1U);
         assert(st_g[1].valid && st_g[2].valid);
     }
-    printf("[PASS] 6b. Golden Slot 0 remained untouched after 5 rolling upgrades\n");
+    printf("[PASS] 6b. Golden Slot 0 provisioned (seq=1) & untouched after 5 rolling upgrades\n");
 #endif
 
 #if ZTB_ENABLE_ANTI_ROLLBACK || ZTB_ENABLE_SIGN_VERIFY
@@ -265,54 +265,117 @@ int main(void)
     printf("[SKIP] 7. Anti-rollback & sign-verify disabled\n");
 #endif
 
-    /* 8. 常驻基线流式差分升级（校验 fw_crc 基线指纹 + 13B 碎片流 + 差分中途断电安全） */
+    /* 8. 星型固定基线流式差分升级（1 黄金槽 Slot 0 + 多子槽滚动：V0->V1 中途断电 + V0->V2 跨子槽） */
     {
-        static uint8_t img_base[4096], img_new[4096], patch[512];
-        const uint32_t base_slot = ZTB_SLOT_COUNT - 1U;
+        static uint8_t img_v0[4096], img_v1[4096], img_v2[4096], patch1[512], patch2[512];
         ztb_slot_status_t st_d[ZTB_SLOT_COUNT];
+        uint32_t v0_seq = 0;
         ztb_sim_init();
         assert(ztb_factory_ec_init() == ZTB_OK);
-        make_test_image_sv(img_base, sizeof(img_base), 0x20001000U, 0x30U, 1U);
-        assert(ztb_upgrade_run(img_base, sizeof(img_base)) == ZTB_OK);
+        make_test_image_sv(img_v0, sizeof(img_v0), 0x20001000U, 0x30U, 1U);
+#if ZTB_GOLDEN_SLOT0
+        /* 开启黄金槽时，空片首次灌装自动落盘 Slot 0 (seq=1) */
+        assert(ztb_upgrade_run(img_v0, sizeof(img_v0)) == ZTB_OK);
+        v0_seq = 1U;
+#else
+        /* 未开启黄金槽时逆序写满 3 槽，使 Slot 0 持有 V0 (seq=3) 作为星型基线 */
+        assert(ztb_upgrade_run(img_v0, sizeof(img_v0)) == ZTB_OK);
+        assert(ztb_upgrade_run(img_v0, sizeof(img_v0)) == ZTB_OK);
+        assert(ztb_upgrade_run(img_v0, sizeof(img_v0)) == ZTB_OK);
+        v0_seq = 3U;
+#endif
         assert(ztb_boot_query(st_d) == ZTB_OK);
-        assert(st_d[base_slot].valid && st_d[base_slot].fw_len == sizeof(img_base));
+        assert(st_d[0].valid && st_d[0].seq == v0_seq && st_d[0].fw_len == sizeof(img_v0));
 #if (ZTB_HASH_ALGO == ZTB_HASH_ALGO_CRC32)
-        assert(st_d[base_slot].fw_crc == ztb_crc32(img_base, sizeof(img_base)));
+        assert(st_d[0].fw_crc == ztb_crc32(img_v0, sizeof(img_v0)));
 #endif
 
-        memcpy(img_new, img_base, sizeof(img_new));
+        /* 构造两个新版本 V1、V2，且均以黄金槽 Slot 0 (V0) 为唯一基线生成补丁 */
+        memcpy(img_v1, img_v0, sizeof(img_v1));
+        memcpy(img_v2, img_v0, sizeof(img_v2));
         for (uint32_t i = 1024U; i < 1152U; i++) {
-            img_new[i] = (uint8_t)(img_new[i] + 7U);
+            img_v1[i] = (uint8_t)(img_v1[i] + 7U);
+            img_v2[i] = (uint8_t)(img_v2[i] + 19U);
         }
-        uint32_t plen = build_test_diff_patch(patch, img_base, img_new, sizeof(img_new));
-        assert(plen < sizeof(img_new) / 4U);
+        uint32_t p1len = build_test_diff_patch(patch1, img_v0, img_v1, sizeof(img_v1));
+        uint32_t p2len = build_test_diff_patch(patch2, img_v0, img_v2, sizeof(img_v2));
+        assert(p1len < sizeof(img_v1) / 4U && p2len < sizeof(img_v2) / 4U);
 
-        /* 差分中途断电：基线槽完好无损，重启仍启动原 seq=1 */
+        /* 8a. 差分 V0->V1 中途断电：黄金基线槽 Slot 0 完好无损，重启仍启动 V0 */
         ztb_sim_inject_power_loss_after(10);
-        assert(ztb_diff_run(patch, plen) != ZTB_OK);
+        assert(ztb_diff_run(patch1, p1len) != ZTB_OK);
         ztb_sim_inject_power_loss_after(0);
         ztb_sim_cold_reset();
         res = boot_with_recovery();
-        assert(res == base_slot && ztb_sim_get_last_jump(&load_addr, &seq, &fw_len) && seq == 1U);
+        assert(res == 0U && ztb_sim_get_last_jump(&load_addr, &seq, &fw_len) && seq == v0_seq);
 
-        /* 完整 13 字节碎片流式差分升级 */
+        /* 8b. 13 字节碎片流完成第一次星型差分 V0->V1，落盘子槽 1 */
         ztb_diff_ctx_t dctx;
         assert(ztb_diff_begin(&dctx) == ZTB_OK);
-        for (uint32_t off = 0; off < plen; ) {
-            uint32_t step = (plen - off > 13U) ? 13U : (plen - off);
-            assert(ztb_diff_feed(&dctx, &patch[off], step) == ZTB_OK);
+        for (uint32_t off = 0; off < p1len; ) {
+            uint32_t step = (p1len - off > 13U) ? 13U : (p1len - off);
+            assert(ztb_diff_feed(&dctx, &patch1[off], step) == ZTB_OK);
             off += step;
         }
         assert(ztb_diff_finish(&dctx) == ZTB_OK);
         ztb_sim_cold_reset();
-        res = boot_with_recovery();
-        assert(res < ZTB_SLOT_COUNT && res != base_slot);
-        assert(ztb_sim_get_last_jump(&load_addr, &seq, &fw_len) && seq == 2U);
-        printf("[PASS] 8. Streaming delta update (patch=%u/%u B, mid-cut safe, seq=%u)\n",
-               (unsigned)plen, (unsigned)sizeof(img_new), (unsigned)seq);
+        uint32_t sub1 = boot_with_recovery();
+        assert(sub1 != 0U && sub1 < ZTB_SLOT_COUNT);
+        assert(ztb_sim_get_last_jump(&load_addr, &seq, &fw_len) && seq == v0_seq + 1U);
+
+        /* 8c. 在运行子槽 V1 的状态下，继续以黄金槽 Slot 0 (V0) 为基线差分升级 V0->V2 到另一子槽 */
+        assert(ztb_diff_run(patch2, p2len) == ZTB_OK);
+        ztb_sim_cold_reset();
+        uint32_t sub2 = boot_with_recovery();
+        assert(sub2 != 0U && sub2 != sub1 && sub2 < ZTB_SLOT_COUNT);
+        assert(ztb_sim_get_last_jump(&load_addr, &seq, &fw_len) && seq == v0_seq + 2U);
+
+        /* 确认黄金基线槽 Slot 0 全程未变动 */
+        assert(ztb_slots_query(st_d) == ZTB_OK);
+        assert(st_d[0].valid && st_d[0].seq == v0_seq);
+
+#if ZTB_STAR_DELTA_MODE
+        /* 8d. 星型小补丁子槽专项验证：
+         *   - 确认子槽存的是小补丁（slot_flags & PATCH, patch_len == p2len）
+         *   - 逐字节校验启动期单遍拼装进 RAM 的固件本体 == 真实 img_v2 本体
+         *   - 错基线补丁微秒级拒收（返回 ZTB_ERR_CRC）
+         *   - 损坏 sub2 补丁字节 -> 自动回退 sub1（RAM 逐字节 == img_v1）
+         *   - 损坏黄金槽 Slot 0 -> 安全返回 ZTB_BOOT_NEED_UPGRADE 不死循环 */
+        assert((st_d[sub2].slot_flags & ZTB_ID_FLAG_DELTA_PATCH) != 0U);
+        assert(st_d[sub2].patch_len == p2len);
+        {
+            static uint8_t ram_chk[4096];
+            uint32_t body_len = sizeof(img_v2) - ZTB_IMAGE_HEADER_SIZE;
+            assert(ztb_plat_ram_read(0x20001000U, ram_chk, body_len) == ZTB_OK);
+            assert(memcmp(ram_chk, &img_v2[ZTB_IMAGE_HEADER_SIZE], body_len) == 0);
+
+            /* 错基线补丁拒收（篡改 base_crc） */
+            patch1[12] ^= 0xFFU;
+            assert(ztb_diff_run(patch1, p1len) == ZTB_ERR_CRC);
+            patch1[12] ^= 0xFFU;
+
+            /* 损坏 sub2 补丁字节 -> 启动期单遍拼装摘要拦截并自动回退 sub1 (V1) */
+            ztb_sim_corrupt_flash(ztb_slot_layouts[sub2].fw_base + 40U, 0x00U);
+            ztb_sim_cold_reset();
+            res = boot_with_recovery();
+            assert(res == sub1);
+            assert(ztb_plat_ram_read(0x20001000U, ram_chk, body_len) == ZTB_OK);
+            assert(memcmp(ram_chk, &img_v1[ZTB_IMAGE_HEADER_SIZE], body_len) == 0);
+
+            /* 损坏黄金槽 Slot 0 -> 不死循环，安全进入救砖模式 ZTB_BOOT_NEED_UPGRADE */
+            ztb_sim_corrupt_flash(ztb_slot_layouts[0].fw_base + 128U, 0x00U);
+            ztb_sim_cold_reset();
+            assert(boot_with_recovery() == ZTB_BOOT_NEED_UPGRADE);
+        }
+        printf("[PASS] 8. Star small-patch (Golden Slot0->V1@slot%u->V2@slot%u, RAM exact-match, rollback & no-hang)\n",
+               (unsigned)sub1, (unsigned)sub2);
+#else
+        printf("[PASS] 8. Star-delta (Golden Slot0->V1@slot%u->V2@slot%u, patch=%uB, mid-cut safe)\n",
+               (unsigned)sub1, (unsigned)sub2, (unsigned)p1len);
+#endif
     }
 
-    printf("========== ALL 8 TEST SUITES PASSED (mode=%s, hash=%d, golden0=%d) ==========\n",
-           ZTB_BOOT_MODE_XIP ? "XIP" : "RAM", (int)ZTB_HASH_ALGO, (int)ZTB_GOLDEN_SLOT0);
+    printf("========== ALL 8 TEST SUITES PASSED (mode=%s, star=%d, hash=%d, golden0=%d) ==========\n",
+           ZTB_BOOT_MODE_XIP ? "XIP" : "RAM", (int)ZTB_STAR_DELTA_MODE, (int)ZTB_HASH_ALGO, (int)ZTB_GOLDEN_SLOT0);
     return 0;
 }

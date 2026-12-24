@@ -30,6 +30,15 @@
 #ifndef ZTB_FW_AREA_SIZE
 #define ZTB_FW_AREA_SIZE        (64U * 1024U)       /* 固件区大小（默认 64KB，须为 erase_min 整数倍） */
 #endif
+/* 星型小补丁子槽模式（1 大黄金基线槽 Slot 0 + N-1 小补丁子槽，省 50%+ Flash）：
+ *   =0（默认）等大槽位模式（子槽存完整固件，支持 RAM 与 Direct-XIP）
+ *   =1 星型小补丁子槽模式（Slot 0 存完整黄金固件，Slot 1..N-1 仅存 .zdiff 补丁，启动期单遍拼装进 RAM） */
+#ifndef ZTB_STAR_DELTA_MODE
+#define ZTB_STAR_DELTA_MODE     (0U)
+#endif
+#ifndef ZTB_DELTA_SLOT_SIZE
+#define ZTB_DELTA_SLOT_SIZE     (16U * 1024U)       /* 小补丁子槽大小（默认 16KB，须为 erase_min 整数倍） */
+#endif
 /* 是否启用擦除计数区（EC 区）磨损统计与废弃淘汰：
  *   =1（默认）启用 EC 区（利用 NOR 1->0 单向写记录擦除次数，超阈值判废弃）
  *   =0 关闭 EC 区（不占用/不校验 ec_base 扇区，省 Flash 空间，适配无寿命统计需求或带 ECC 片内 Flash） */
@@ -77,6 +86,17 @@
 #ifndef ZTB_BOOT_MODE_XIP
 #define ZTB_BOOT_MODE_XIP       (0U)
 #endif
+#if ZTB_STAR_DELTA_MODE
+#if !ZTB_GOLDEN_SLOT0
+#error "ZTB_STAR_DELTA_MODE=1 requires ZTB_GOLDEN_SLOT0=1"
+#endif
+#if ZTB_BOOT_MODE_XIP
+#error "ZTB_STAR_DELTA_MODE=1 requires RAM execution mode (ZTB_BOOT_MODE_XIP=0)"
+#endif
+#if (ZTB_DELTA_SLOT_SIZE > ZTB_FW_AREA_SIZE)
+#error "ZTB_DELTA_SLOT_SIZE must be <= ZTB_FW_AREA_SIZE"
+#endif
+#endif
 
 /* 安全扩展开关（均默认关闭，保持核心极简与零额外开销）：
  *   ZTB_ENABLE_SIGN_VERIFY  =1：升级提交前调用 ztb_plat_verify_signature() 验签钩子
@@ -107,7 +127,10 @@ extern const ztb_slot_layout_t ztb_slot_layouts[ZTB_SLOT_COUNT];
 #define ZTB_ID_LOAD_OFFSET      (0x010U)            /* 固件 RAM/XIP 加载地址（镜像头解析而来） */
 #define ZTB_ID_SECVER_OFFSET    (0x014U)            /* 安全版本号（ZTB_ENABLE_ANTI_ROLLBACK=1 时校验，0xFFFFFFFF 视作 0） */
 #define ZTB_ID_FWDIGEST_OFFSET  (0x018U)            /* 扩展固件摘要区（32B，0x018..0x037，SHA-256/SM3 时使用） */
-#define ZTB_ID_RESERVED_OFFSET  (0x038U)            /* 0x038..0x1FB 保留，恒 0xFF（均在 CRC 范围内） */
+#define ZTB_ID_FLAGS_OFFSET     (0x038U)            /* 槽位属性标志（bit0=1 表示小补丁子槽；0xFFFFFFFF 视作 0） */
+#define ZTB_ID_PATCHLEN_OFFSET  (0x03CU)            /* 小补丁子槽内实际存储的 ZDIF 补丁字节数 */
+#define ZTB_ID_RESERVED_OFFSET  (0x040U)            /* 0x040..0x1FB 保留，恒 0xFF（均在 CRC 范围内） */
+#define ZTB_ID_FLAG_DELTA_PATCH (0x00000001U)       /* slot_flags bit0：该槽存储的是 ZDIF v1 补丁而非完整固件 */
 #define ZTB_ID_CRC_OFFSET       (0x1FCU)            /* id_crc32 @508，提交点：512B 分两次 256B 写，CRC 在后半段末尾 */
 #define ZTB_ID_CRC_SCOPE_LEN    (0x1FCU)            /* 校验范围 [0,0x1FC) 共 508B（不含 CRC 自身） */
 #define ZTB_ID_TOTAL_LEN        (512U)              /* 标识区总长（含内嵌 CRC） */
@@ -201,11 +224,13 @@ typedef enum {
 typedef struct {
     bool     valid;
     uint32_t seq;
-    uint32_t fw_len;      /* 固件区总字节数（含镜像头） */
-    uint32_t fw_crc;      /* 固件 CRC32（SHA-256/自定义模式下为摘要前 4B 指纹，可供上位机匹配差分基线） */
+    uint32_t fw_len;      /* 固件区总字节数（含镜像头；补丁槽表示还原后的完整新固件总长） */
+    uint32_t fw_crc;      /* 还原后完整固件的 IEEE CRC32（任何摘要模式下均保持为真实 CRC32，供上位机匹配基线） */
     uint32_t hdr_len;     /* 镜像头长度（本体起点 = fw_base + hdr_len） */
     uint32_t load_addr;   /* 固件本体加载目标 RAM/XIP 地址 */
     uint32_t security_ver;/* 安全版本号（防降级） */
+    uint32_t slot_flags;  /* 槽位属性标志（ZTB_ID_FLAG_DELTA_PATCH 等） */
+    uint32_t patch_len;   /* 补丁槽内实际存储的 ZDIF 补丁字节数（完整槽为 0） */
 } ztb_slot_status_t;
 
 /* ================= 平台接口（由端口文件实现） ================= */
@@ -277,6 +302,7 @@ typedef struct {
     uint32_t       fw_off;   /* 已写入固件偏移 */
     uint32_t       new_seq;  /* 本次升级 seq */
     uint32_t       max_sec_ver; /* 当前有效槽中的最高安全版本号（防降级基线） */
+    uint32_t       fw_crc32; /* 始终维护的固件 IEEE CRC32（供标识区 0x00C 统一保存） */
     ztb_hash_ctx_t hash;     /* 固件增量摘要上下文（CRC32 / SHA-256 / Custom） */
     uint8_t        state;    /* 0=空闲 1=写固件中 2=完成 */
 } ztb_upgrade_ctx_t;
@@ -287,6 +313,13 @@ ztb_err_t ztb_upgrade_finish(ztb_upgrade_ctx_t *ctx);
 ztb_err_t ztb_upgrade_abort(ztb_upgrade_ctx_t *ctx);
 /* 便捷封装：固件已完整在内存时的整体升级 */
 ztb_err_t ztb_upgrade_run(const uint8_t *img, uint32_t len);
+
+/* 内部辅助：小补丁子槽准备与标识区提交（供 ztb_diff.c 在 ZTB_STAR_DELTA_MODE=1 时复用） */
+uint32_t  ztb_slot_area_size(uint32_t slot);
+ztb_err_t ztb_patch_slot_begin(uint32_t *out_slot, uint32_t *out_new_seq, uint32_t *out_max_sec_ver);
+ztb_err_t ztb_patch_slot_commit(uint32_t slot, uint32_t new_fw_len, uint32_t new_fw_crc32,
+                                const uint8_t digest[ZTB_DIGEST_LEN], uint32_t new_seq,
+                                uint32_t load_addr, uint32_t security_ver, uint32_t patch_len);
 
 /* CRC32（IEEE 802.3，多项式 0xEDB88320） */
 uint32_t ztb_crc32_init(void);

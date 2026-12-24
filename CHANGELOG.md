@@ -3,6 +3,16 @@
 All notable changes to **ZeroTBoot** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [v1.4.1] - 2026-12-24
+
+### Added & Changed
+- **Star-topology small-patch sub-slot mode (`ZTB_STAR_DELTA_MODE=1`, `ZTB_DELTA_SLOT_SIZE`)**: 1 large read-only Golden Slot 0 (`ZTB_FW_AREA_SIZE`) + $N-1$ compact patch sub-slots (`ZTB_DELTA_SLOT_SIZE`, saving 44%~60%+ Flash).
+  - Upgrade path verifies `Slot 0` 512B ID area (`base_len`/`base_crc`) in microseconds without erasing Flash, writes `.zdiff` raw into the target sub-slot, runs a 128B-buffer dry-run reconstruction to verify `new_crc` / anti-rollback / signature, and commits the 512B ID area (`slot_flags=PATCH`, `patch_len`).
+  - Boot path (`ztb_diff_load_to_ram`) reconstructs `Slot 0 + sub-slot patch` directly into target RAM in a single pass with zero redundant reads, verifying the reconstructed digest against the sub-slot ID area.
+- **Unified `fw_crc` across all hash modes**: `ZTB_ID_FWCRC_OFFSET` (`0x00C`) always stores the true IEEE CRC32 even when `ZTB_HASH_ALGO=1` (SHA-256), ensuring reliable baseline fingerprint matching.
+- **Hardened boundaries**: per-slot capacity checks (`ztb_slot_area_size`) prevent oversized full images from overflowing small patch sub-slots; golden `Slot 0` physical corruption exits cleanly to `ZTB_BOOT_NEED_UPGRADE` without looping.
+- **Design doc & tests**: added `docs/star_delta_design.md`, compact heterogeneous layout in `ports/pc_sim/ztb_flash_port.c`, and RAM byte-exact verification in `examples/pc_sim_test.c`.
+
 ## [v1.4.0] - 2026-12-24
 
 ### Added

@@ -26,12 +26,26 @@ static uint32_t g_jump_load_addr  = 0;
 static uint32_t g_jump_seq        = 0;
 static uint32_t g_jump_fw_len     = 0;
 
-/* PC 模拟分区布局表（每槽 248KB 空间：id 4K + fw 240K 预留 + ec 4K） */
+/* PC 模拟分区布局表 */
+#if ZTB_STAR_DELTA_MODE
+/* 星型小补丁子槽紧凑布局：
+ *   Slot 0 (黄金槽): ID 4K + FW 64K + EC 4K = 72KB
+ *   Slot 1 (小补丁): ID 4K + PATCH 16K + EC 4K = 24KB
+ *   Slot 2 (小补丁): ID 4K + PATCH 16K + EC 4K = 24KB
+ *   总计仅 120KB（相比等大 3 槽 216KB 节省约 44%+ Flash） */
+const ztb_slot_layout_t ztb_slot_layouts[ZTB_SLOT_COUNT] = {
+    { 0x00000000U, 0x00001000U, 0x00011000U },  /* 槽 0 (64KB 黄金基线槽) */
+    { 0x00012000U, 0x00013000U, 0x00017000U },  /* 槽 1 (16KB 小补丁子槽) */
+    { 0x00018000U, 0x00019000U, 0x0001D000U },  /* 槽 2 (16KB 小补丁子槽) */
+};
+#else
+/* 等大槽位布局（每槽 248KB 空间：id 4K + fw 240K 预留 + ec 4K） */
 const ztb_slot_layout_t ztb_slot_layouts[ZTB_SLOT_COUNT] = {
     { 0x00000000U, 0x00001000U, 0x0003D000U },  /* 槽 0 */
     { 0x0003E000U, 0x0003F000U, 0x0007B000U },  /* 槽 1 */
     { 0x0007C000U, 0x0007D000U, 0x000B9000U },  /* 槽 2 */
 };
+#endif
 
 void ztb_sim_init(void)
 {

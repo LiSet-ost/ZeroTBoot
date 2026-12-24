@@ -131,7 +131,7 @@ ZeroTBoot/
 │   ├── ztb_crc32.c             # IEEE 802.3 CRC32（增量流式接口）
 │   ├── ztb_hash.h              # 可插拔摘要抽象层（CRC32 / SHA-256 / 自定义回调）
 │   ├── ztb_sha256.c            # 内置零依赖纯 C99 SHA-256（ZTB_HASH_ALGO=1 时编译）
-│   ├── ztb_diff.h / ztb_diff.c # 常驻基线流式差分升级模块（ZDIF v1，~512B RAM，正交可选）
+│   ├── ztb_diff.h / ztb_diff.c # 星型固定基线流式差分升级模块（黄金槽 Slot 0 基线 + 多子槽）
 │   └── ztb_plat_defaults.c     # 弱符号默认实现（RAM 边界检查 / XIP / 验签 / 看门狗 / 日志）
 ├── ports/                      # 参考平台移植层
 │   ├── pc_sim/                 # PC 模拟 NOR Flash（内置逐操作断电注入与位翻转钩子）
@@ -155,7 +155,8 @@ ZeroTBoot/
 │   ├── ztb_pack.py             # 固件打包工具（为原始 .bin 追加 32B ZIMG v1 镜像头，支持 --security-ver）
 │   └── ztb_diff_gen.py         # 离线流式差分补丁生成器（生成并自校验 ZDIF v1 补丁包）
 ├── docs/
-│   └── ztb_flowchart.jpg       # 固件加载与升级完整流程图
+│   ├── ztb_flowchart.jpg       # 固件加载与升级完整流程图
+│   └── star_delta_design.md    # v1.4.1 星型小补丁子槽架构设计说明
 ├── CMakeLists.txt
 ├── Makefile
 └── README.md
@@ -284,6 +285,8 @@ if (sh && sh->magic == ZTB_BOOT_SHARED_MAGIC) {
 | `ZTB_HASH_ALGO` | `0` | 固件摘要算法：`0`=CRC32（默认）、`1`=内置纯 C SHA-256、`2`=自定义平台回调（SM3/硬件加密） |
 | `ZTB_ENABLE_SIGN_VERIFY` | `0` | 置 `1` 开启提交前非对称验签钩子 `ztb_plat_verify_signature()`（默认 fail-closed） |
 | `ZTB_ENABLE_ANTI_ROLLBACK` | `0` | 置 `1` 开启安全版本号 `security_ver` 单调防降级（仅拦截升级入口，不干扰故障回退） |
+| `ZTB_STAR_DELTA_MODE` | `0` | 置 `1` 启用星型小补丁子槽模式（1 大黄金槽 + 多小补丁子槽，省 50%+ Flash，启动期单遍拼装进 RAM；需 `ZTB_GOLDEN_SLOT0=1` 且 `ZTB_BOOT_MODE_XIP=0`） |
+| `ZTB_DELTA_SLOT_SIZE` | `16KB` | 星型小补丁子槽容量（`ZTB_STAR_DELTA_MODE=1` 时有效，须为 `erase_min` 整数倍） |
 
 ---
 
@@ -313,17 +316,17 @@ ZeroTBoot 配套了从零硬件到真机物理断电的三层验证手段，均�
 
 ## 当前边界与演进规划
 
-### 当前版本（v1.4）能力与适用边界
+### 当前版本（v1.4.1）能力与适用边界
 
 - **按需裁剪安全等级**：默认 CRC32（~8 KB Flash）满足低成本抗断电场景；开启 `ZTB_HASH_ALGO=1`（SHA-256）+ `ZTB_ENABLE_SIGN_VERIFY=1` + `ZTB_ENABLE_ANTI_ROLLBACK=1` 即可满足联网工控/医疗/车载安全合规。
-- **双执行模式与黄金槽**：支持默认的 RAM 搬移执行与 `ZTB_BOOT_MODE_XIP=1` 片内原地执行，并可通过 `ZTB_GOLDEN_SLOT0=1` 锁定只读出厂救援槽。
-- **常驻基线流式差分升级**：借助 `ztb_diff.c` + `tools/ztb_diff_gen.py`（~512 B RAM、零 `malloc`）在低带宽链路下仅下发补丁包，设备端可通过 `ztb_boot_query()` 上报 `(fw_len, fw_crc)` 给上位机匹配基线，差分中途断电 100% 保持原基线槽完好。
+- **双执行模式与黄金槽**：支持默认的 RAM 搬移执行与 `ZTB_BOOT_MODE_XIP=1` 片内原地执行，并可通过 `ZTB_GOLDEN_SLOT0=1` 锁定出厂黄金槽（空片首次灌装自动落 Slot 0，此后永久只读）。
+- **星型固定基线流式差分升级（v1.4.1）**：以黄金槽 `Slot 0`（$V_0$）为唯一只读基线，所有子槽升级（`V0 → V1`、`V0 → V2`…）均基于 `Slot 0` 流式还原（~512 B RAM、零 `malloc`）并写入滚动子槽（`Slot 1..N-1`）；单补丁即可群发/单向广播所有设备（若遇大重构升级，自动改发全量包 `ZIMG` 兜底）。如需按相邻版本极致省流量滚动差分，可检出 `v1.4.0`。
 
 ### Roadmap
 
 ZeroTBoot 坚持“**核心基座始终极简、所有高级能力正交且编译期可裁剪**”的演进原则：
 
-- **v1.0 ~ v1.4（已完成）**：纯净抗断电基座（v1.0）→ Direct-XIP + 黄金 Slot0 + App 安全调用（v1.1）→ 可插拔摘要/验签钩子/防降级（v1.2）→ STM32 HAL 移植（v1.3）→ 常驻基线流式差分升级（v1.4）。
+- **v1.0 ~ v1.4.1（已完成）**：纯净抗断电基座（v1.0）→ Direct-XIP + 黄金 Slot0 + App 安全调用（v1.1）→ 可插拔摘要/验签钩子/防降级（v1.2）→ STM32 HAL 移植（v1.3）→ 滚动基线流式差分（v1.4.0）→ 星型黄金槽基线差分（v1.4.1）。
 - **v1.5+**：统一全量/差分魔数自动分流入口（`ZIMG` / `ZDIF`）、`hw_id` 硬件兼容校验、GitHub Actions 多配置编译矩阵 CI。
 - **v2.x**：多核/多镜像原子协同升级、硬件 OTP 熔丝防降级参考钩子、MISRA-C 合规检查与 MC/DC 覆盖率测试包。
 

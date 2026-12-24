@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-ztb_diff_gen.py - ZeroTBoot 常驻基线流式差分补丁生成与自校验工具（零第三方依赖）
+ztb_diff_gen.py - ZeroTBoot 星型固定基线流式差分补丁生成与自校验工具（零第三方依赖）
 
-将两个已带 ZIMG v1 头的固件（old_ztb.bin -> new_ztb.bin）编码为 ZDIF v1 补丁包：
-  - Header (24B): magic("ZDIF"), ver(1), base_len, base_crc, new_len, new_crc
-  - 指令流: OP_COPY (0x01) / OP_DATA (0x02) / OP_END (0x00)
-生成后自动在内存中执行一次完整反向还原校验，确保字节级 100% 一致。
+星型差分架构（1 黄金基线槽 Slot 0 + N-1 滚动子槽）：
+  以出厂黄金基线固件（golden_ztb.bin，存于 Slot 0）为唯一基准，生成面向新固件（new_ztb.bin）的
+  ZDIF v1 补丁包（24B Header + OP_COPY/OP_DATA/OP_ADD/OP_END 指令流），单补丁可通发所有子槽版本设备。
+  生成后自动在内存中执行一次完整反向还原校验，确保字节级 100% 一致。
 
 用法示例:
-    python tools/ztb_diff_gen.py old_ztb.bin new_ztb.bin patch.zdiff
+    python tools/ztb_diff_gen.py golden_ztb.bin new_ztb.bin patch.zdiff
 """
 import argparse
 import struct
@@ -120,13 +120,13 @@ def verify_patch(base: bytes, patch: bytes, expected_target: bytes) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Generate ZeroTBoot ZDIF v1 streaming delta patch.")
-    parser.add_argument("old_img", type=Path, help="Baseline firmware image (with ZIMG v1 header)")
+    parser = argparse.ArgumentParser(description="Generate ZeroTBoot ZDIF v1 star-topology delta patch (Golden Slot 0 -> New).")
+    parser.add_argument("golden_img", type=Path, help="Golden Slot 0 baseline firmware image (with ZIMG v1 header)")
     parser.add_argument("new_img", type=Path, help="Target new firmware image (with ZIMG v1 header)")
     parser.add_argument("output", type=Path, help="Output .zdiff patch path")
     args = parser.parse_args()
 
-    base = args.old_img.read_bytes()
+    base = args.golden_img.read_bytes()
     target = args.new_img.read_bytes()
     patch = generate_patch(base, target)
     verify_patch(base, patch, target)
@@ -135,7 +135,7 @@ def main() -> int:
     args.output.write_bytes(patch)
 
     ratio = (len(patch) * 100.0 / len(target)) if target else 0.0
-    print(f"[ztb_diff] Base  : {args.old_img} ({len(base)} bytes)")
+    print(f"[ztb_diff] Golden: {args.golden_img} ({len(base)} bytes)")
     print(f"[ztb_diff] New   : {args.new_img} ({len(target)} bytes)")
     print(f"[ztb_diff] Patch : {args.output} ({len(patch)} bytes, {ratio:.1f}% of full image)")
     print("[ztb_diff] Self-verify: PASS (100% byte-exact match)")

@@ -83,6 +83,16 @@ static ztb_err_t geo_get(ztb_flash_geometry_t *g)
     return ZTB_OK;
 }
 
+uint32_t ztb_slot_area_size(uint32_t slot)
+{
+#if ZTB_STAR_DELTA_MODE
+    return (slot == 0U) ? ZTB_FW_AREA_SIZE : ZTB_DELTA_SLOT_SIZE;
+#else
+    (void)slot;
+    return ZTB_FW_AREA_SIZE;
+#endif
+}
+
 static ztb_err_t layout_check(const ztb_flash_geometry_t *geo)
 {
     for (uint32_t i = 0; i < ZTB_SLOT_COUNT; i++) {
@@ -97,6 +107,10 @@ static ztb_err_t layout_check(const ztb_flash_geometry_t *geo)
     if ((ZTB_ID_AREA_SIZE % geo->erase_min) ||
         (ZTB_FW_AREA_SIZE % geo->erase_min))
         return ZTB_ERR_PARAM;
+#if ZTB_STAR_DELTA_MODE
+    if (ZTB_DELTA_SLOT_SIZE % geo->erase_min)
+        return ZTB_ERR_PARAM;
+#endif
 #if ZTB_ENABLE_EC
     if (ZTB_EC_AREA_SIZE % geo->erase_min)
         return ZTB_ERR_PARAM;
@@ -328,10 +342,10 @@ static ztb_err_t ec_increment(uint32_t ec_base)
 }
 #endif /* ZTB_ENABLE_EC */
 
-static ztb_err_t commit_id(uint32_t slot, uint32_t fw_len,
-                           const uint8_t digest[ZTB_DIGEST_LEN],
-                           uint32_t new_seq, uint32_t load_addr,
-                           uint32_t security_ver)
+static ztb_err_t commit_id_ex(uint32_t slot, uint32_t fw_len, uint32_t fw_crc32,
+                              const uint8_t digest[ZTB_DIGEST_LEN],
+                              uint32_t new_seq, uint32_t load_addr,
+                              uint32_t security_ver, uint32_t slot_flags, uint32_t patch_len)
 {
     uint32_t id_base = ztb_slot_layouts[slot].id_base;
     uint8_t id[ZTB_ID_TOTAL_LEN];
@@ -341,15 +355,17 @@ static ztb_err_t commit_id(uint32_t slot, uint32_t fw_len,
     wr32_le(&id[ZTB_ID_MAGIC_OFFSET],  ZTB_ID_MAGIC_VALUE);
     wr32_le(&id[ZTB_ID_SEQ_OFFSET],    new_seq);
     wr32_le(&id[ZTB_ID_FWLEN_OFFSET],  fw_len);
-#if (ZTB_HASH_ALGO == ZTB_HASH_ALGO_CRC32)
-    memcpy(&id[ZTB_ID_FWCRC_OFFSET], digest, 4U);
-#else
-    memcpy(&id[ZTB_ID_FWCRC_OFFSET], digest, 4U);
+    wr32_le(&id[ZTB_ID_FWCRC_OFFSET],  fw_crc32);
+#if (ZTB_HASH_ALGO != ZTB_HASH_ALGO_CRC32)
     memcpy(&id[ZTB_ID_FWDIGEST_OFFSET], digest, ZTB_DIGEST_LEN);
+#else
+    (void)digest;
 #endif
-    wr32_le(&id[ZTB_ID_LOAD_OFFSET],   load_addr);
-    wr32_le(&id[ZTB_ID_SECVER_OFFSET], security_ver);
-    wr32_le(&id[ZTB_ID_CRC_OFFSET],    ztb_crc32(id, ZTB_ID_CRC_SCOPE_LEN));
+    wr32_le(&id[ZTB_ID_LOAD_OFFSET],     load_addr);
+    wr32_le(&id[ZTB_ID_SECVER_OFFSET],   security_ver);
+    wr32_le(&id[ZTB_ID_FLAGS_OFFSET],    slot_flags);
+    wr32_le(&id[ZTB_ID_PATCHLEN_OFFSET], patch_len);
+    wr32_le(&id[ZTB_ID_CRC_OFFSET],      ztb_crc32(id, ZTB_ID_CRC_SCOPE_LEN));
 
     err = ztb_flash_erase_range(id_base, ZTB_ID_AREA_SIZE);
     if (err) return err;
@@ -389,7 +405,16 @@ static int begin_prepare(ztb_upgrade_ctx_t *ctx, uint32_t fw_len, ztb_err_t *err
         return -1;
     }
 
-    err = ztb_flash_erase_range(ztb_slot_layouts[target].fw_base, ZTB_FW_AREA_SIZE);
+    /* 异构槽容量防踩穿校验（如星型小补丁子槽禁止写入超容量的全量固件） */
+    uint32_t cap = ztb_slot_area_size((uint32_t)target);
+    if (fw_len > cap) {
+        ztb_log("[ztb] upgrade rejected: fw_len %u > slot %d cap %u\n",
+                (unsigned)fw_len, target, (unsigned)cap);
+        *err_out = ZTB_ERR_PARAM;
+        return -1;
+    }
+
+    err = ztb_flash_erase_range(ztb_slot_layouts[target].fw_base, cap);
     if (err) { *err_out = err; return -1; }
 
     /* 擦除即计数（失败仅影响寿命观测，不阻断本次升级） */
@@ -402,10 +427,63 @@ static int begin_prepare(ztb_upgrade_ctx_t *ctx, uint32_t fw_len, ztb_err_t *err
     ctx->fw_off = 0;
     ctx->new_seq = n_max + 1;
     ctx->max_sec_ver = sec_max;
+    ctx->fw_crc32 = ztb_crc32_init();
     ztb_hash_init(&ctx->hash);
     ctx->state = 1;
     *err_out = ZTB_OK;
     return target;
+}
+
+ztb_err_t ztb_patch_slot_begin(uint32_t *out_slot, uint32_t *out_new_seq, uint32_t *out_max_sec_ver)
+{
+    ztb_flash_geometry_t geo;
+    ztb_slot_status_t st[ZTB_SLOT_COUNT];
+    uint32_t n_max = 0, sec_max = 0;
+    ztb_err_t err;
+
+    if (!out_slot || !out_new_seq || !out_max_sec_ver)
+        return ZTB_ERR_PARAM;
+
+    err = geo_get(&geo);
+    if (err) return err;
+    err = layout_check(&geo);
+    if (err) return err;
+
+    err = ztb_boot_query(st);
+    if (err) return err;
+
+    for (uint32_t i = 0; i < ZTB_SLOT_COUNT; i++) {
+        if (st[i].valid) {
+            if (st[i].seq > n_max) n_max = st[i].seq;
+            if (st[i].security_ver > sec_max) sec_max = st[i].security_ver;
+        }
+    }
+
+    int target = pick_target(st);
+    if (target < 0)
+        return ZTB_ERR_EC_EXHAUSTED;
+    if (target == 0)
+        return ZTB_ERR_STATE;
+
+    uint32_t cap = ztb_slot_area_size((uint32_t)target);
+    err = ztb_flash_erase_range(ztb_slot_layouts[target].fw_base, cap);
+    if (err) return err;
+    (void)ec_increment(ztb_slot_layouts[target].ec_base);
+
+    ztb_log("[ztb] star-patch: target sub-slot %d cap=%u N=%u\n",
+            target, (unsigned)cap, (unsigned)n_max);
+    *out_slot = (uint32_t)target;
+    *out_new_seq = n_max + 1U;
+    *out_max_sec_ver = sec_max;
+    return ZTB_OK;
+}
+
+ztb_err_t ztb_patch_slot_commit(uint32_t slot, uint32_t new_fw_len, uint32_t new_fw_crc32,
+                                const uint8_t digest[ZTB_DIGEST_LEN], uint32_t new_seq,
+                                uint32_t load_addr, uint32_t security_ver, uint32_t patch_len)
+{
+    return commit_id_ex(slot, new_fw_len, new_fw_crc32, digest, new_seq,
+                        load_addr, security_ver, ZTB_ID_FLAG_DELTA_PATCH, patch_len);
 }
 
 ztb_err_t ztb_upgrade_begin(ztb_upgrade_ctx_t *ctx, uint32_t fw_len)
@@ -437,6 +515,7 @@ ztb_err_t ztb_upgrade_write(ztb_upgrade_ctx_t *ctx, const uint8_t *chunk, uint32
         ztb_slot_layouts[ctx->slot].fw_base + ctx->fw_off, chunk, len);
     if (err) return err;
 
+    ctx->fw_crc32 = ztb_crc32_update(ctx->fw_crc32, chunk, len);
     ztb_hash_update(&ctx->hash, chunk, len);
     ctx->fw_off += len;
     return ZTB_OK;
@@ -464,6 +543,7 @@ ztb_err_t ztb_upgrade_finish(ztb_upgrade_ctx_t *ctx)
 
     uint8_t digest[ZTB_DIGEST_LEN];
     ztb_hash_final(&ctx->hash, digest);
+    uint32_t fw_crc32 = ztb_crc32_final(ctx->fw_crc32);
 
 #if ZTB_ENABLE_SIGN_VERIFY
     err = ztb_plat_verify_signature(digest, ZTB_DIGEST_LEN,
@@ -474,7 +554,8 @@ ztb_err_t ztb_upgrade_finish(ztb_upgrade_ctx_t *ctx)
     }
 #endif
 
-    err = commit_id(ctx->slot, ctx->fw_len, digest, ctx->new_seq, load_addr, sec_ver);
+    err = commit_id_ex(ctx->slot, ctx->fw_len, fw_crc32, digest,
+                       ctx->new_seq, load_addr, sec_ver, 0U, 0U);
     if (err) return err;
 
     ctx->state = 2;
@@ -498,6 +579,13 @@ static int pick_target(const ztb_slot_status_t *st)
     uint32_t avail_cnt = 0;
     uint32_t valid_cnt = 0;
     const uint32_t start = ZTB_GOLDEN_SLOT0 ? 1U : 0U;
+
+#if ZTB_GOLDEN_SLOT0
+    /* 黄金槽出厂一次性灌装：若 Slot 0 尚为空槽且未耗尽，首次升级优先写入 Slot 0；
+     * 一旦 Slot 0 有效落盘，此后永远只读锁定，所有后续升级仅在 Slot 1..N-1 子槽间滚动。 */
+    if (!st[0].valid && !ec_exhausted(ztb_slot_layouts[0].ec_base))
+        return 0;
+#endif
 
     for (uint32_t i = start; i < ZTB_SLOT_COUNT; i++) {
         if (st[i].valid) valid_cnt++;
