@@ -1,5 +1,7 @@
 # ZeroTBoot
 
+**中文** | [English](README_EN.md)
+
 **无独立状态标志位的轻量级抗异常断电 MCU Bootloader 核心基座（附通用物理断电验证台架）**
 
 > C99 标准 · 约 550~600 行有效代码 · ~8 KB Flash / 2 KB RAM · 零 RTOS / 零动态内存 / 零第三方依赖 · 8,010 次真机物理断电 0 变砖
@@ -144,7 +146,8 @@ ZeroTBoot/
 │   │   └── README.md                 # BM3138 完整移植与断电打桩实战指南
 │   └── bm3142/                 # Cortex-M4F + 外置 QSPI NOR Flash 参考移植
 │       ├── ztb_port_bm3142.c         # 正常升级运行端口（UART2 会话）
-│       └── ztb_port_bm3142_srtest.c  # 单片 SysTick 固定步长软复位穷举注入测试端口
+│       ├── ztb_port_bm3142_srtest.c  # 单片 SysTick 固定步长软复位穷举注入测试端口
+│       └── README.md                 # BM3142 移植与单片软复位穷举测试指南
 ├── examples/
 │   └── pc_sim_test.c           # PC 端 8 项核心场景自测程序（含断电、防降级、验签与流式差分）
 ├── testbench/                  # 通用“自同步相位锚定”物理断电注入控制器（平台无关）
@@ -153,13 +156,16 @@ ZeroTBoot/
 │   └── README.md               # 台架硬件接线与移植说明
 ├── tools/
 │   ├── ztb_pack.py             # 固件打包工具（为原始 .bin 追加 32B ZIMG v1 镜像头，支持 --security-ver）
-│   └── ztb_diff_gen.py         # 离线流式差分补丁生成器（生成并自校验 ZDIF v1 补丁包）
+│   ├── ztb_diff_gen.py         # 离线流式差分补丁生成器（生成并自校验 ZDIF v1 补丁包）
+│   └── README.md               # PC 打包与差分工具命令行用法说明
 ├── docs/
 │   ├── ztb_flowchart.jpg       # 固件加载与升级完整流程图
 │   └── star_delta_design.md    # v1.4.1 星型小补丁子槽架构设计说明
 ├── CMakeLists.txt
 ├── Makefile
-└── README.md
+├── README.md
+├── README_EN.md
+└── CHANGELOG.md
 ```
 
 ---
