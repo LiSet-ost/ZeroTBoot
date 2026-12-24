@@ -118,6 +118,17 @@ static ztb_err_t layout_check(const ztb_flash_geometry_t *geo)
     return ZTB_OK;
 }
 
+/* 无 32 位回绕的 Flash 物理区间边界校验 */
+static bool flash_range_valid(const ztb_flash_geometry_t *geo, uint32_t addr, uint32_t len)
+{
+    if (addr < geo->flash_base)
+        return false;
+    uint32_t off = addr - geo->flash_base;
+    if (off > geo->flash_size || len > geo->flash_size - off)
+        return false;
+    return true;
+}
+
 ztb_err_t ztb_flash_write_aligned(uint32_t addr, const uint8_t *data, uint32_t len)
 {
     ztb_flash_geometry_t geo;
@@ -126,10 +137,10 @@ ztb_err_t ztb_flash_write_aligned(uint32_t addr, const uint8_t *data, uint32_t l
     const uint32_t w = geo.write_align;
     const uint32_t wlimit = geo.write_limit;
     const uint32_t fbase = geo.flash_base;
-    const uint32_t fend  = geo.flash_base + geo.flash_size;
+    const uint32_t fsize = geo.flash_size;
     uint8_t tmp[ZTB_MAX_ALIGN];
 
-    if (addr < fbase || addr > fend || len > fend - addr)
+    if (!flash_range_valid(&geo, addr, len))
         return ZTB_ERR_PARAM;
 
     /* 头部未对齐 RMW */
@@ -137,9 +148,8 @@ ztb_err_t ztb_flash_write_aligned(uint32_t addr, const uint8_t *data, uint32_t l
         uint32_t base = addr - (addr % w);
         uint32_t n = w - (addr % w);
         if (n > len) n = len;
-        uint32_t rdlen = w;
-        if (base + rdlen > fend)
-            rdlen = fend - base;
+        uint32_t avail = (base >= fbase && (base - fbase) <= fsize) ? (fsize - (base - fbase)) : 0U;
+        uint32_t rdlen = (w > avail) ? avail : w;
         rdlen &= ~(w - 1U);
         memset(tmp, 0xFF, sizeof(tmp));
         if (rdlen) {
@@ -171,9 +181,8 @@ ztb_err_t ztb_flash_write_aligned(uint32_t addr, const uint8_t *data, uint32_t l
 
     /* 尾部不足 w RMW */
     if (len) {
-        uint32_t rdlen = w;
-        if (addr + rdlen > fend)
-            rdlen = fend - addr;
+        uint32_t avail = fsize - (addr - fbase);
+        uint32_t rdlen = (w > avail) ? avail : w;
         rdlen &= ~(w - 1U);
         memset(tmp, 0xFF, sizeof(tmp));
         if (rdlen) {
@@ -195,11 +204,11 @@ ztb_err_t ztb_flash_read_aligned(uint32_t addr, uint8_t *buf, uint32_t len)
     const uint32_t r = geo.read_align;
     const uint32_t rlimit = geo.read_limit;
     const uint32_t fbase = geo.flash_base;
-    const uint32_t fend  = geo.flash_base + geo.flash_size;
+    const uint32_t fsize = geo.flash_size;
     uint8_t tmp[ZTB_MAX_ALIGN];
 
-    /* 先统一做物理边界校验，避免快路径绕过越界保护 */
-    if (addr < fbase || addr > fend || len > fend - addr)
+    /* 先统一做无回绕物理边界校验，避免快路径绕过越界保护 */
+    if (!flash_range_valid(&geo, addr, len))
         return ZTB_ERR_PARAM;
 
     if (r <= 1U && (rlimit == 0U || len <= rlimit))
@@ -210,8 +219,8 @@ ztb_err_t ztb_flash_read_aligned(uint32_t addr, uint8_t *buf, uint32_t len)
         uint32_t base = addr - (addr % r);
         uint32_t n = r - (addr % r);
         if (n > len) n = len;
-        uint32_t rdlen = r;
-        if (base + rdlen > fend) rdlen = fend - base;
+        uint32_t avail = (base >= fbase && (base - fbase) <= fsize) ? (fsize - (base - fbase)) : 0U;
+        uint32_t rdlen = (r > avail) ? avail : r;
         rdlen &= ~(r - 1U);
         memset(tmp, 0xFF, sizeof(tmp));
         if (rdlen) {
@@ -237,8 +246,8 @@ ztb_err_t ztb_flash_read_aligned(uint32_t addr, uint8_t *buf, uint32_t len)
 
     /* 尾部不足 r 读 */
     if (len) {
-        uint32_t rdlen = r;
-        if (addr + rdlen > fend) rdlen = fend - addr;
+        uint32_t avail = fsize - (addr - fbase);
+        uint32_t rdlen = (r > avail) ? avail : r;
         rdlen &= ~(r - 1U);
         memset(tmp, 0xFF, sizeof(tmp));
         if (rdlen) {
@@ -255,6 +264,8 @@ ztb_err_t ztb_flash_erase_range(uint32_t addr, uint32_t len)
     ztb_flash_geometry_t geo;
     ztb_err_t err = geo_get(&geo);
     if (err) return err;
+    if (!flash_range_valid(&geo, addr, len))
+        return ZTB_ERR_PARAM;
     if ((addr % geo.erase_min) || (len % geo.erase_min))
         return ZTB_ERR_PARAM;
 
@@ -289,16 +300,18 @@ static bool ec_exhausted(uint32_t ec_base)
     uint8_t block[512];
     uint32_t rem_bits = 0;
 
-    for (uint32_t off = 0; off < ZTB_EC_AREA_SIZE; off += sizeof(block)) {
-        if (ztb_flash_read_aligned(ec_base + off, block, sizeof(block)) != ZTB_OK)
+    for (uint32_t off = 0; off < ZTB_EC_AREA_SIZE; ) {
+        uint32_t n = (ZTB_EC_AREA_SIZE - off > sizeof(block)) ? (uint32_t)sizeof(block) : (ZTB_EC_AREA_SIZE - off);
+        if (ztb_flash_read_aligned(ec_base + off, block, n) != ZTB_OK)
             return true;
-        for (uint32_t i = 0; i < sizeof(block); i++) {
+        for (uint32_t i = 0; i < n; i++) {
             if (block[i] != 0x00U) {
                 rem_bits += popcount8(block[i]);
                 if (rem_bits > ZTB_EC_RESERVE_THRESHOLD)
                     return false;
             }
         }
+        off += n;
     }
     return true;
 }
@@ -309,10 +322,11 @@ static ztb_err_t ec_increment(uint32_t ec_base)
     uint8_t block[512];
     uint32_t off, i;
 
-    for (off = 0; off < ZTB_EC_AREA_SIZE; off += sizeof(block)) {
-        ztb_err_t err = ztb_flash_read_aligned(ec_base + off, block, sizeof(block));
+    for (off = 0; off < ZTB_EC_AREA_SIZE; ) {
+        uint32_t n = (ZTB_EC_AREA_SIZE - off > sizeof(block)) ? (uint32_t)sizeof(block) : (ZTB_EC_AREA_SIZE - off);
+        ztb_err_t err = ztb_flash_read_aligned(ec_base + off, block, n);
         if (err) return err;
-        for (i = 0; i < sizeof(block); i++) {
+        for (i = 0; i < n; i++) {
             if (block[i] != 0x00U) {
                 uint8_t b = block[i];
                 uint8_t bit = 0;
@@ -324,6 +338,7 @@ static ztb_err_t ec_increment(uint32_t ec_base)
                 return ZTB_OK;
             }
         }
+        off += n;
         ztb_plat_wdt_kick();
     }
     return ZTB_ERR_EC_EXHAUSTED;
@@ -398,6 +413,11 @@ static int begin_prepare(ztb_upgrade_ctx_t *ctx, uint32_t fw_len, ztb_err_t *err
         }
     }
 
+    if (n_max == 0xFFFFFFFFU) {
+        *err_out = ZTB_ERR_STATE;
+        return -1;
+    }
+
     target = pick_target(st);
     if (target < 0) {
         ztb_log("[ztb] upgrade rejected: available slots <= 1\n");
@@ -458,6 +478,9 @@ ztb_err_t ztb_patch_slot_begin(uint32_t *out_slot, uint32_t *out_new_seq, uint32
             if (st[i].security_ver > sec_max) sec_max = st[i].security_ver;
         }
     }
+
+    if (n_max == 0xFFFFFFFFU)
+        return ZTB_ERR_STATE;
 
     int target = pick_target(st);
     if (target < 0)
