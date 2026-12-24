@@ -129,9 +129,14 @@ ZeroTBoot/
 │   ├── ztb_boot.c              # 纯只读启动决策、轻校验、边搬边算加载与槽无效化
 │   ├── ztb_upgrade.c           # Flash 对齐引擎、EC 磨损计数、反向滚动选槽与流式升级
 │   ├── ztb_crc32.c             # IEEE 802.3 CRC32（增量流式接口）
-│   └── ztb_plat_defaults.c     # 弱符号默认实现（RAM 边界检查 / 看门狗 / 日志 / 共享区）
+│   ├── ztb_hash.h              # 可插拔摘要抽象层（CRC32 / SHA-256 / 自定义回调）
+│   ├── ztb_sha256.c            # 内置零依赖纯 C99 SHA-256（ZTB_HASH_ALGO=1 时编译）
+│   └── ztb_plat_defaults.c     # 弱符号默认实现（RAM 边界检查 / XIP / 验签 / 看门狗 / 日志）
 ├── ports/                      # 参考平台移植层
 │   ├── pc_sim/                 # PC 模拟 NOR Flash（内置逐操作断电注入与位翻转钩子）
+│   ├── stm32/                  # 主流 STM32 HAL 参考移植（Direct-XIP + 片内 ECC Flash）
+│   │   ├── ztb_port_stm32.c          # HAL Flash 擦写、XIP 基址与 SCB->VTOR 跳转
+│   │   └── README.md                 # STM32 移植说明与编译宏建议
 │   ├── bm3138/                 # Cortex-M7 + 片内并行 Flash 参考移植
 │   │   ├── ztb_port_bm3138.c         # 正常升级运行端口（UART0 会话）
 │   │   ├── ztb_port_bm3138_pltest.c  # 真实物理断电注入测试端口（DUT 侧 3 线打桩）
@@ -158,7 +163,7 @@ ZeroTBoot/
 
 ## 移植到新 MCU
 
-将 `core/` 下 5 个文件加入工程，并新增一个平台适配文件 `ztb_port_<chip>.c`（完整实战示例见 **[BM3138 移植指南](ports/bm3138/README.md)**）。
+将 `core/` 下的源文件加入工程，并新增一个平台适配文件 `ztb_port_<chip>.c`（完整实战示例见 **[BM3138 移植指南](ports/bm3138/README.md)** 与 **[STM32 HAL XIP 移植参考](ports/stm32/README.md)**）。
 
 ### 第一步：实现平台接口
 
@@ -306,7 +311,7 @@ ZeroTBoot 配套了从零硬件到真机物理断电的三层验证手段，均�
 
 ## 当前边界与演进规划
 
-### 当前版本（v1.2）适用边界
+### 当前版本（v1.3）适用边界
 
 - **按需裁剪安全等级**：默认 CRC32（~8 KB Flash）满足低成本抗断电场景；开启 `ZTB_HASH_ALGO=1`（SHA-256）+ `ZTB_ENABLE_SIGN_VERIFY=1` + `ZTB_ENABLE_ANTI_ROLLBACK=1` 即可满足联网工控/医疗/车载安全合规（物理级防擦除降级可按需外接芯片 OTP/eFuse）。
 - **双执行模式就绪**：支持默认的 RAM 搬移执行与 `ZTB_BOOT_MODE_XIP=1` 片内原地执行，并可通过 `ZTB_GOLDEN_SLOT0=1` 启用只读出厂黄金槽。

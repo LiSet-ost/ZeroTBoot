@@ -3,6 +3,11 @@
 All notable changes to **ZeroTBoot** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [v1.3.0] - 2026-12-24
+
+### Added
+- **STM32 HAL reference port (`ports/stm32/`)**: `ztb_port_stm32.c` & `README.md` demonstrating internal ECC Flash (`ZTB_INVALIDATE_BY_ERASE=1`, `ZTB_ENABLE_EC=0`), Direct-XIP (`ZTB_BOOT_MODE_XIP=1`), and `SCB->VTOR` / MSP jump.
+
 ## [v1.2.0] - 2026-12-24
 
 ### Added

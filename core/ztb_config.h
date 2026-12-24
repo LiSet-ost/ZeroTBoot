@@ -163,7 +163,7 @@ typedef struct {
 } ztb_boot_shared_t;
 
 #define ZTB_BOOT_VERSION_MAJOR (1U)
-#define ZTB_BOOT_VERSION_MINOR (2U)
+#define ZTB_BOOT_VERSION_MINOR (3U)
 #define ZTB_BOOT_VERSION       ((ZTB_BOOT_VERSION_MAJOR << 16) | ZTB_BOOT_VERSION_MINOR)
 
 /* ================= 决策结果编码 =================
