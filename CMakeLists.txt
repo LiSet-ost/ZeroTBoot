@@ -10,6 +10,7 @@ add_library(zerotboot_core STATIC
     core/ztb_upgrade.c
     core/ztb_crc32.c
     core/ztb_sha256.c
+    core/ztb_diff.c
     core/ztb_plat_defaults.c
 )
 target_include_directories(zerotboot_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)

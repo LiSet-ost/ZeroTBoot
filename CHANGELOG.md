@@ -3,6 +3,14 @@
 All notable changes to **ZeroTBoot** are documented in this file.
 Versioning follows [Semantic Versioning](https://semver.org/).
 
+## [v1.4.0] - 2026-12-24
+
+### Added
+- **Constant-baseline streaming delta update (`core/ztb_diff.h`, `core/ztb_diff.c`)**: uses the active slot as read-only baseline, decodes `ZDIF v1` (`COPY` / `DATA` / `ADD`) into the target slot via `ztb_upgrade_*` (~512 B RAM, zero `malloc`, preserves single-commit-point power-loss safety).
+- **Offline delta patch generator (`tools/ztb_diff_gen.py`)**: zero-dependency Python tool generating `ZDIF v1` patches with built-in byte-exact round-trip verification.
+- **Baseline fingerprint exposure**: added `fw_crc` field to `ztb_slot_status_t` so devices can report `(fw_len, fw_crc)` to OTA hosts for baseline matching.
+- **Expanded PC self-tests**: Suite 8 verifying `fw_crc` baseline fingerprint, 13B-fragmented streaming delta update, and mid-delta power-loss safety.
+
 ## [v1.3.0] - 2026-12-24
 
 ### Added

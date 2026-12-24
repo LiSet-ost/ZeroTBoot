@@ -131,6 +131,7 @@ ZeroTBoot/
 │   ├── ztb_crc32.c             # IEEE 802.3 CRC32（增量流式接口）
 │   ├── ztb_hash.h              # 可插拔摘要抽象层（CRC32 / SHA-256 / 自定义回调）
 │   ├── ztb_sha256.c            # 内置零依赖纯 C99 SHA-256（ZTB_HASH_ALGO=1 时编译）
+│   ├── ztb_diff.h / ztb_diff.c # 常驻基线流式差分升级模块（ZDIF v1，~512B RAM，正交可选）
 │   └── ztb_plat_defaults.c     # 弱符号默认实现（RAM 边界检查 / XIP / 验签 / 看门狗 / 日志）
 ├── ports/                      # 参考平台移植层
 │   ├── pc_sim/                 # PC 模拟 NOR Flash（内置逐操作断电注入与位翻转钩子）
@@ -145,13 +146,14 @@ ZeroTBoot/
 │       ├── ztb_port_bm3142.c         # 正常升级运行端口（UART2 会话）
 │       └── ztb_port_bm3142_srtest.c  # 单片 SysTick 固定步长软复位穷举注入测试端口
 ├── examples/
-│   └── pc_sim_test.c           # PC 端 6 项核心场景自测程序
+│   └── pc_sim_test.c           # PC 端 8 项核心场景自测程序（含断电、防降级、验签与流式差分）
 ├── testbench/                  # 通用“自同步相位锚定”物理断电注入控制器（平台无关）
 │   ├── ztb_pl_ctrl.h           # 3 线接口契约、5 回调 HAL 与分阶段步长配置表
 │   ├── ztb_pl_ctrl.c           # 控制器核心状态机（免疫 32 位计时回绕、带脉宽超时保护）
 │   └── README.md               # 台架硬件接线与移植说明
 ├── tools/
-│   └── ztb_pack.py             # 固件打包工具（为原始 .bin 追加 32B ZIMG v1 镜像头）
+│   ├── ztb_pack.py             # 固件打包工具（为原始 .bin 追加 32B ZIMG v1 镜像头，支持 --security-ver）
+│   └── ztb_diff_gen.py         # 离线流式差分补丁生成器（生成并自校验 ZDIF v1 补丁包）
 ├── docs/
 │   └── ztb_flowchart.jpg       # 固件加载与升级完整流程图
 ├── CMakeLists.txt
@@ -311,18 +313,19 @@ ZeroTBoot 配套了从零硬件到真机物理断电的三层验证手段，均�
 
 ## 当前边界与演进规划
 
-### 当前版本（v1.3）适用边界
+### 当前版本（v1.4）能力与适用边界
 
-- **按需裁剪安全等级**：默认 CRC32（~8 KB Flash）满足低成本抗断电场景；开启 `ZTB_HASH_ALGO=1`（SHA-256）+ `ZTB_ENABLE_SIGN_VERIFY=1` + `ZTB_ENABLE_ANTI_ROLLBACK=1` 即可满足联网工控/医疗/车载安全合规（物理级防擦除降级可按需外接芯片 OTP/eFuse）。
-- **双执行模式就绪**：支持默认的 RAM 搬移执行与 `ZTB_BOOT_MODE_XIP=1` 片内原地执行，并可通过 `ZTB_GOLDEN_SLOT0=1` 启用只读出厂黄金槽。
+- **按需裁剪安全等级**：默认 CRC32（~8 KB Flash）满足低成本抗断电场景；开启 `ZTB_HASH_ALGO=1`（SHA-256）+ `ZTB_ENABLE_SIGN_VERIFY=1` + `ZTB_ENABLE_ANTI_ROLLBACK=1` 即可满足联网工控/医疗/车载安全合规。
+- **双执行模式与黄金槽**：支持默认的 RAM 搬移执行与 `ZTB_BOOT_MODE_XIP=1` 片内原地执行，并可通过 `ZTB_GOLDEN_SLOT0=1` 锁定只读出厂救援槽。
+- **常驻基线流式差分升级**：借助 `ztb_diff.c` + `tools/ztb_diff_gen.py`（~512 B RAM、零 `malloc`）在低带宽链路下仅下发补丁包，设备端可通过 `ztb_boot_query()` 上报 `(fw_len, fw_crc)` 给上位机匹配基线，差分中途断电 100% 保持原基线槽完好。
 
 ### Roadmap
 
 ZeroTBoot 坚持“**核心基座始终极简、所有高级能力正交且编译期可裁剪**”的演进原则：
 
-- **v1.x**：可插拔哈希宏 `ZTB_HASH_ALGO`（CRC32 / SHA-256 / SM3 / 硬件加速回调）、Direct-XIP 原地执行（`ZTB_BOOT_MODE_XIP`）、只读出厂黄金槽（`ZTB_GOLDEN_SLOT0`）、`hw_id` 硬件兼容校验、STM32 + W25Qxx 参考移植与 CI。
-- **v2.x**：非对称签名验证（Ed25519 / ECDSA P-256 / SM2）与防降级版本锁（`security_ver`）、常驻基线流式差分升级模块。
-- **v3.x**：多核/多镜像原子协同升级、MISRA-C 合规检查与 MC/DC 覆盖率测试包。
+- **v1.0 ~ v1.4（已完成）**：纯净抗断电基座（v1.0）→ Direct-XIP + 黄金 Slot0 + App 安全调用（v1.1）→ 可插拔摘要/验签钩子/防降级（v1.2）→ STM32 HAL 移植（v1.3）→ 常驻基线流式差分升级（v1.4）。
+- **v1.5+**：统一全量/差分魔数自动分流入口（`ZIMG` / `ZDIF`）、`hw_id` 硬件兼容校验、GitHub Actions 多配置编译矩阵 CI。
+- **v2.x**：多核/多镜像原子协同升级、硬件 OTP 熔丝防降级参考钩子、MISRA-C 合规检查与 MC/DC 覆盖率测试包。
 
 ---
 

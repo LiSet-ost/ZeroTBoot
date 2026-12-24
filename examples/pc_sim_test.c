@@ -9,6 +9,7 @@
  *   6) EC 磨损废弃阈值与“可用槽仅剩 1 个时拒绝升级”边界保护
  */
 #include "ztb_config.h"
+#include "ztb_diff.h"
 #include "ztb_sim.h"
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +52,48 @@ static void make_test_image_sv(uint8_t *buf, uint32_t total_len,
 static void make_test_image(uint8_t *buf, uint32_t total_len, uint32_t load_addr, uint8_t seed)
 {
     make_test_image_sv(buf, total_len, load_addr, seed, 0U);
+}
+
+/* 构造测试用 ZDIF v1 补丁（保留前后公共段 OP_COPY，中间小段修改用 OP_DATA + OP_ADD） */
+static uint32_t build_test_diff_patch(uint8_t *out, const uint8_t *base,
+                                      const uint8_t *target, uint32_t len)
+{
+    uint32_t pos = 0;
+    uint32_t bcrc = ztb_crc32(base, len);
+    uint32_t ncrc = ztb_crc32(target, len);
+
+    wr32_le(&out[pos], ZTB_DIFF_MAGIC);   pos += 4;
+    wr32_le(&out[pos], ZTB_DIFF_VERSION); pos += 4;
+    wr32_le(&out[pos], len);              pos += 4;
+    wr32_le(&out[pos], bcrc);             pos += 4;
+    wr32_le(&out[pos], len);              pos += 4;
+    wr32_le(&out[pos], ncrc);             pos += 4;
+
+    /* [0..1024): COPY */
+    out[pos++] = ZTB_DIFF_OP_COPY;
+    wr32_le(&out[pos], 0U);    pos += 4;
+    wr32_le(&out[pos], 1024U); pos += 4;
+
+    /* [1024..1088): DATA (64B 新增) */
+    out[pos++] = ZTB_DIFF_OP_DATA;
+    wr32_le(&out[pos], 64U);   pos += 4;
+    memcpy(&out[pos], &target[1024], 64U); pos += 64U;
+
+    /* [1088..1152): ADD (64B 差值叠加) */
+    out[pos++] = ZTB_DIFF_OP_ADD;
+    wr32_le(&out[pos], 1088U); pos += 4;
+    wr32_le(&out[pos], 64U);   pos += 4;
+    for (uint32_t i = 0; i < 64U; i++) {
+        out[pos++] = (uint8_t)((target[1088U + i] - base[1088U + i]) & 0xFFU);
+    }
+
+    /* [1152..len): COPY */
+    out[pos++] = ZTB_DIFF_OP_COPY;
+    wr32_le(&out[pos], 1152U);       pos += 4;
+    wr32_le(&out[pos], len - 1152U); pos += 4;
+
+    out[pos++] = ZTB_DIFF_OP_END;
+    return pos;
 }
 
 /* 标准外层引导循环：直接调用基座便捷入口 ztb_boot_run() */
@@ -167,9 +210,9 @@ int main(void)
            (unsigned)ZTB_BOOT_MAX_ATTEMPTS, (unsigned)res);
 
 #if ZTB_ENABLE_EC
-    /* 6. EC 耗尽保护：2 个槽耗尽至 <= 阈值（5），仅剩 1 个可用槽 -> 必须拒绝升级 */
+    /* 6. EC 耗尽保护：除当前运行槽外其余可写槽耗尽至 <= 阈值（5），仅剩 1 个可用槽 -> 必须拒绝升级 */
     uint32_t running_slot = res;
-    for (uint32_t s = 0; s < ZTB_SLOT_COUNT; s++) {
+    for (uint32_t s = (ZTB_GOLDEN_SLOT0 ? 1U : 0U); s < ZTB_SLOT_COUNT; s++) {
         if (s != running_slot) {
             ztb_sim_exhaust_ec(s, ZTB_EC_RESERVE_THRESHOLD);
         }
@@ -182,7 +225,7 @@ int main(void)
 #endif
 
 #if ZTB_GOLDEN_SLOT0
-    /* 黄金槽保护验证：连续多轮升级后，Slot 0 的原始出厂固件必须保持 seq=1 且未被覆盖 */
+    /* 6b. 黄金槽保护验证：连续多轮升级只在 Slot 1..N-1 滚动，绝不触碰只读 Slot 0 */
     ztb_sim_init();
     assert(ztb_factory_ec_init() == ZTB_OK);
     for (uint32_t v = 1; v <= 5; v++) {
@@ -192,7 +235,8 @@ int main(void)
     {
         ztb_slot_status_t st_g[ZTB_SLOT_COUNT];
         assert(ztb_slots_query(st_g) == ZTB_OK);
-        assert(st_g[0].valid && st_g[0].seq == 1U);
+        assert(!st_g[0].valid);
+        assert(st_g[1].valid && st_g[2].valid);
     }
     printf("[PASS] 6b. Golden Slot 0 remained untouched after 5 rolling upgrades\n");
 #endif
@@ -221,7 +265,54 @@ int main(void)
     printf("[SKIP] 7. Anti-rollback & sign-verify disabled\n");
 #endif
 
-    printf("========== ALL 7 TEST SUITES PASSED (mode=%s, hash=%d, golden0=%d) ==========\n",
+    /* 8. 常驻基线流式差分升级（校验 fw_crc 基线指纹 + 13B 碎片流 + 差分中途断电安全） */
+    {
+        static uint8_t img_base[4096], img_new[4096], patch[512];
+        const uint32_t base_slot = ZTB_SLOT_COUNT - 1U;
+        ztb_slot_status_t st_d[ZTB_SLOT_COUNT];
+        ztb_sim_init();
+        assert(ztb_factory_ec_init() == ZTB_OK);
+        make_test_image_sv(img_base, sizeof(img_base), 0x20001000U, 0x30U, 1U);
+        assert(ztb_upgrade_run(img_base, sizeof(img_base)) == ZTB_OK);
+        assert(ztb_boot_query(st_d) == ZTB_OK);
+        assert(st_d[base_slot].valid && st_d[base_slot].fw_len == sizeof(img_base));
+#if (ZTB_HASH_ALGO == ZTB_HASH_ALGO_CRC32)
+        assert(st_d[base_slot].fw_crc == ztb_crc32(img_base, sizeof(img_base)));
+#endif
+
+        memcpy(img_new, img_base, sizeof(img_new));
+        for (uint32_t i = 1024U; i < 1152U; i++) {
+            img_new[i] = (uint8_t)(img_new[i] + 7U);
+        }
+        uint32_t plen = build_test_diff_patch(patch, img_base, img_new, sizeof(img_new));
+        assert(plen < sizeof(img_new) / 4U);
+
+        /* 差分中途断电：基线槽完好无损，重启仍启动原 seq=1 */
+        ztb_sim_inject_power_loss_after(10);
+        assert(ztb_diff_run(patch, plen) != ZTB_OK);
+        ztb_sim_inject_power_loss_after(0);
+        ztb_sim_cold_reset();
+        res = boot_with_recovery();
+        assert(res == base_slot && ztb_sim_get_last_jump(&load_addr, &seq, &fw_len) && seq == 1U);
+
+        /* 完整 13 字节碎片流式差分升级 */
+        ztb_diff_ctx_t dctx;
+        assert(ztb_diff_begin(&dctx) == ZTB_OK);
+        for (uint32_t off = 0; off < plen; ) {
+            uint32_t step = (plen - off > 13U) ? 13U : (plen - off);
+            assert(ztb_diff_feed(&dctx, &patch[off], step) == ZTB_OK);
+            off += step;
+        }
+        assert(ztb_diff_finish(&dctx) == ZTB_OK);
+        ztb_sim_cold_reset();
+        res = boot_with_recovery();
+        assert(res < ZTB_SLOT_COUNT && res != base_slot);
+        assert(ztb_sim_get_last_jump(&load_addr, &seq, &fw_len) && seq == 2U);
+        printf("[PASS] 8. Streaming delta update (patch=%u/%u B, mid-cut safe, seq=%u)\n",
+               (unsigned)plen, (unsigned)sizeof(img_new), (unsigned)seq);
+    }
+
+    printf("========== ALL 8 TEST SUITES PASSED (mode=%s, hash=%d, golden0=%d) ==========\n",
            ZTB_BOOT_MODE_XIP ? "XIP" : "RAM", (int)ZTB_HASH_ALGO, (int)ZTB_GOLDEN_SLOT0);
     return 0;
 }

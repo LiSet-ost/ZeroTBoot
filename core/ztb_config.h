@@ -163,7 +163,7 @@ typedef struct {
 } ztb_boot_shared_t;
 
 #define ZTB_BOOT_VERSION_MAJOR (1U)
-#define ZTB_BOOT_VERSION_MINOR (3U)
+#define ZTB_BOOT_VERSION_MINOR (4U)
 #define ZTB_BOOT_VERSION       ((ZTB_BOOT_VERSION_MAJOR << 16) | ZTB_BOOT_VERSION_MINOR)
 
 /* ================= 决策结果编码 =================
@@ -202,6 +202,7 @@ typedef struct {
     bool     valid;
     uint32_t seq;
     uint32_t fw_len;      /* 固件区总字节数（含镜像头） */
+    uint32_t fw_crc;      /* 固件 CRC32（SHA-256/自定义模式下为摘要前 4B 指纹，可供上位机匹配差分基线） */
     uint32_t hdr_len;     /* 镜像头长度（本体起点 = fw_base + hdr_len） */
     uint32_t load_addr;   /* 固件本体加载目标 RAM/XIP 地址 */
     uint32_t security_ver;/* 安全版本号（防降级） */

@@ -130,6 +130,7 @@ static ztb_err_t slot_validate_ex(const ztb_slot_layout_t *lt, ztb_slot_status_t
     info->valid        = true;
     info->seq          = rd32_le(&id[ZTB_ID_SEQ_OFFSET]);
     info->fw_len       = fw_len;
+    info->fw_crc       = rd32_le(&id[ZTB_ID_FWCRC_OFFSET]);
     info->hdr_len      = hdr_len;
     info->load_addr    = rd32_le(&id[ZTB_ID_LOAD_OFFSET]);
     info->security_ver = decode_secver(rd32_le(&id[ZTB_ID_SECVER_OFFSET]));
