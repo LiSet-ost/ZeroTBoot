@@ -176,4 +176,4 @@ See [testbench/README.md](testbench/README.md) for wiring and controller porting
 
 ## License
 
-TBD (Apache-2.0 / MIT / Dual-License planned upon public release).
+Licensed under the **[Apache License 2.0](LICENSE)**.

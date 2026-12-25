@@ -359,4 +359,4 @@ ZeroTBoot 坚持“**核心基座始终极简、所有高级能力正交且编�
 
 ## License
 
-TBD（建议开源发布时选用 Apache-2.0 或 MIT）。
+本项目采用 **[Apache License 2.0](LICENSE)** 开源协议。
